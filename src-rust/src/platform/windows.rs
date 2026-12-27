@@ -150,7 +150,10 @@ unsafe fn foreground() -> Result<WindowInfo> {
 /// `expected` still counts when it is always on top, unless an ordinary
 /// window is above it.
 unsafe fn front_window(expected: Option<HWND>) -> Result<WindowInfo> {
-    let mut w = GetForegroundWindow();
+    window_from(GetForegroundWindow(), expected)
+}
+
+unsafe fn window_from(mut w: HWND, expected: Option<HWND>) -> Result<WindowInfo> {
     let mut spare = None;
     for step in 0..512 {
         let id = pid(w);

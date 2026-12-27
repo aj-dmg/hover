@@ -1,13 +1,28 @@
 //! Run separately on an idle Windows desktop. Operate only on a disposable
 //! child form. No screenshots, credentials, model calls, keystrokes or clicks.
-#![cfg(windows)]
-use anyhow::{ensure, Context, Result};
-use reflexdesk::{
+
+use crate::{
     engine::{Network, Runtime},
     model::{Mode, Origin},
     platform::Native,
     settings::{Keys, Prefs, Speech, Vessel},
 };
+use ::windows::Win32::{
+    Foundation::{HWND, RECT},
+    Graphics::{
+        Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
+        Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL},
+    },
+    System::Threading::CREATE_NO_WINDOW,
+    UI::{
+        HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
+        WindowsAndMessaging::{
+            FindWindowW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
+            IsWindowVisible, IsZoomed, ShowWindowAsync, SW_MAXIMIZE,
+        },
+    },
+};
+use anyhow::{ensure, Context, Result};
 use std::{
     env,
     mem::size_of,
@@ -18,25 +33,33 @@ use std::{
     time::Duration,
 };
 use tokio::time::{sleep, timeout};
-use windows::Win32::{
-    Foundation::{HWND, RECT},
-    Graphics::{
-        Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
-        Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL},
-    },
-    System::Threading::CREATE_NO_WINDOW,
-    UI::{
-        HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
-        WindowsAndMessaging::{
-            GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsZoomed,
-            ShowWindowAsync, SW_MAXIMIZE,
-        },
-    },
-};
+
+use ::windows::core::HSTRING;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+// Hosted service desktops may have no global foreground. Bind only the
+// foreground lookup to our visible sample in this test binary. The runtime,
+// UIA scan, window movement, DPI handling and verification remain native.
+static SAMPLE: AtomicU32 = AtomicU32::new(0);
+pub(super) fn sample_window() -> Option<HWND> {
+    let pid = SAMPLE.load(Ordering::Acquire);
+    (pid != 0).then(|| lookup(pid).unwrap_or_default())
+}
+
+fn lookup(pid: u32) -> Option<HWND> {
+    unsafe {
+        let title = HSTRING::from(format!("Hover tiling fixture {pid}"));
+        let w = FindWindowW(None, &title).ok()?;
+        let mut owner = 0;
+        GetWindowThreadProcessId(w, Some(&mut owner));
+        (owner == pid && IsWindowVisible(w).as_bool()).then_some(w)
+    }
+}
 
 struct Form(Child);
 impl Drop for Form {
     fn drop(&mut self) {
+        SAMPLE.store(0, Ordering::Release);
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -57,7 +80,7 @@ impl Form {
                 $ErrorActionPreference = 'Stop'
                 Add-Type -AssemblyName System.Windows.Forms
                 $f = New-Object System.Windows.Forms.Form
-                $f.Text = 'Hover tiling fixture'
+                $f.Text = "Hover tiling fixture $PID"
                 $f.FormBorderStyle = $env:HOVER_TEST_BORDER
                 $f.StartPosition = 'CenterScreen'
                 $f.Size = New-Object Drawing.Size(420, 260)
@@ -78,18 +101,25 @@ impl Form {
             Ok::<_, anyhow::Error>(())
         })
         .await
-        .context("Fixture did not receive focus")??;
+        .context("No visible fixture window")??;
         sleep(Duration::from_millis(450)).await;
+        let w = form.front().context("Sample disappeared")?;
+        let fg = unsafe { GetForegroundWindow() };
+        if fg == w {
+            println!("Using actual foreground focus");
+        } else {
+            ensure!(
+                env::var("GITHUB_ACTIONS").as_deref() == Ok("true"),
+                "Focus the fixture first"
+            );
+            println!("Service desktop. Simulating foreground selection for the fixture PID only.");
+            SAMPLE.store(form.0.id(), Ordering::Release);
+        }
         env::set_var("REFLEXDESK_TARGET_PID", form.0.id().to_string());
         Ok(form)
     }
     fn front(&self) -> Option<HWND> {
-        unsafe {
-            let w = GetForegroundWindow();
-            let mut pid = 0;
-            GetWindowThreadProcessId(w, Some(&mut pid));
-            (pid == self.0.id()).then_some(w)
-        }
+        lookup(self.0.id())
     }
     fn bounds(&self) -> Result<RECT> {
         let w = self.front().context("Lost fixture focus")?;

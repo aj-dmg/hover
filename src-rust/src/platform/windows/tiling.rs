@@ -39,13 +39,24 @@ fn work_area(w: HWND) -> Result<(HMONITOR, Rect)> {
     Ok((monitor, rect(info.rcWork)))
 }
 
+#[cfg(test)]
+mod fixture;
+
+fn foreground_handle() -> HWND {
+    #[cfg(test)]
+    if let Some(w) = fixture::sample_window() {
+        return w;
+    }
+    unsafe { GetForegroundWindow() }
+}
+
 // Hover may own focus while its bar or approval card is visible. Never
 // skip a different app's focused dialog to reach a window behind it.
 fn current(expected: Option<HWND>) -> Result<WindowInfo> {
     unsafe {
-        let fg = GetForegroundWindow();
+        let fg = foreground_handle();
         ensure!(!fg.is_invalid(), "Focus a resizable window first.");
-        let info = front_window(expected)?;
+        let info = window_from(fg, expected)?;
         let w = hwnd(&info);
         ensure!(
             fg == w || pid(fg) == GetCurrentProcessId(),
@@ -66,7 +77,7 @@ fn current(expected: Option<HWND>) -> Result<WindowInfo> {
                 && !click_through(w),
             "Choose a responsive, resizable app window, not a dialog."
         );
-        ensure!(GetForegroundWindow() == fg, "Foreground window changed.");
+        ensure!(foreground_handle() == fg, "Foreground window changed.");
         Ok(info)
     }
 }

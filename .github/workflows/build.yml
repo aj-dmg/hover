@@ -83,7 +83,7 @@ jobs:
       - name: Verify left and right tiling against disposable Windows forms
         if: runner.os == 'Windows'
         working-directory: src-rust
-        run: cargo test --locked --test windows_tiling -- --ignored --nocapture
+        run: cargo test --locked --lib tile_current_window_end_to_end -- --ignored --nocapture
       - name: Score the routing development set
         shell: bash
         working-directory: src-rust
