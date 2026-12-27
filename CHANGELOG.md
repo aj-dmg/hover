@@ -2,6 +2,12 @@
 
 All notable changes to Hover are documented here.
 
+## [0.9.17] - 2026-12-27
+
+- Tile a resizable Windows app to the left or right half of its current monitor with a typed or spoken command. Hover uses the monitor work area, accounts for invisible window borders, and checks placement before reporting success (#40).
+- Keep the selected window pinned through approval. Stop on focus changes, protected views or fixed-size dialogs. Dry Run and Guide preview without moving the window.
+- Added Windows x64 and ARM64 CI checks using disposable application windows, plus cross-platform tests for taskbar offsets, scaling, odd widths and displays with negative coordinates.
+
 ## [0.9.16] - 2026-12-27
 
 Thanks to [@louisdibiasi](https://github.com/louisdibiasi) for all six contributions.

@@ -1,4 +1,5 @@
 mod rules;
+mod tiling;
 
 use super::*;
 use crate::guard::{private_frame, private_window};
@@ -1060,6 +1061,18 @@ impl DesktopDriver for Native {
         annotate(&mut f);
         f.index()?;
         Ok(f)
+    }
+    fn tile_target(&self) -> Result<Frame> {
+        tiling::target()
+    }
+    fn tile_window(
+        &self,
+        window: &WindowInfo,
+        side: &str,
+        lock: &Interlock,
+        ticket: u64,
+    ) -> Result<()> {
+        tiling::apply(window, side, lock, ticket)
     }
     fn observe_front_window(&self) -> Option<(u32, u64)> {
         unsafe { foreground() }.ok().map(|w| (w.pid, w.id))

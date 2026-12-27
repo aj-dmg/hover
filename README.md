@@ -42,7 +42,7 @@ Hover finds the button, checks the action and shows you what changed.</p>
 
 Hover is an [open-source](LICENSE) assistant that floats above your apps. Use it to open tabs, click controls, type, research a topic or make an image. You can use an existing subscription, connect an API or run a model on your computer.
 
-**Before you start:** **macOS 14 or later** is the primary tested platform for desktop control. **Windows 10 and 11** are experimental (unsigned installers, limited typing, no tab batches or window tiling yet). **Linux** is an opt-in Hyprland preview. Every cloud model, voice call, image generation, and Firecrawl research feature uses your own subscription, API key, or local server. [Full platform status](#status-at-a-glance) · [What the video demos used](#the-video-and-this-repo).
+**Before you start:** **macOS 14 or later** is the primary tested platform for desktop control. **Windows 10 and 11** are experimental (unsigned installers, limited typing, no tab batches). **Linux** is an opt-in Hyprland preview. Every cloud model, voice call, image generation, and Firecrawl research feature uses your own subscription, API key, or local server. [Full platform status](#status-at-a-glance) · [What the video demos used](#the-video-and-this-repo).
 
 ## Quick start (5-minute first-success path)
 
@@ -214,6 +214,10 @@ Check the recipients and wording before choosing **Approve once**, even in YOLO.
 The comparison and pointing commands draw inspiration from [TerpPilot](https://github.com/OnlyTerp/TerpPilot). Hover implements them through its own local controls and provider connections.
 
 ### Work across apps and displays
+
+**Tile a window on Windows 10 or 11** · Turn on **Read the active window**, focus a resizable app and tell Hover **Tile this window left** or **Tile this window right**. **Snap this window to the right** works too. Hover uses the current monitor's work area, leaving the taskbar clear. To put two apps side by side, focus the second app and ask for the other half.
+
+Safety asks before moving a sensitive app or a window it could only partly inspect. Preview leaves the window in place. Hover checks the selected window again and verifies the resulting bounds. If the app enforces a minimum width, it may resize only partway. The command positions a window directly and does not create a Snap Group or move it between monitors. [Test details `V44`](docs/VERIFICATION.md#records)
 
 **Using more than one display or side-by-side windows?** Ask **What apps are on each display?** to list the visible apps. On multi-monitor setups (including 3+ displays), you can target displays by position or number (**left**, **right**, **middle**, **top**, **bottom**, **display 1/2/3**). If Terminal and Chrome are side by side, generic requests like **Close this tab** still stop safely and tell you Terminal is in front. Name Chrome explicitly (for example **Close this tab in Chrome** or **Next tab in Chrome**) to activate the unique visible Chrome window and run the tab command there. If multiple Chrome windows are open, Hover stops with local choices instead of guessing.
 

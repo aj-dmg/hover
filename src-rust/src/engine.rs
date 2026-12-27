@@ -3408,6 +3408,11 @@ impl Run<'_> {
         if self.origin == Origin::Mcp {
             ensure!(c.p.screen, "Desktop access is off for connected clients");
             ensure!(memory_command(goal).is_none(), "Memory is local only");
+            ensure!(
+                self.engine.device.supports().platform != "windows"
+                    || !displays::is_window_procedure(goal),
+                "Ask Hover directly to arrange windows."
+            );
         }
         if cfg!(target_os = "macos")
             && engine.device.supports().platform == "macos"
