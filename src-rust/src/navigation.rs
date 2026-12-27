@@ -684,6 +684,7 @@ pub fn same_app(expected: &str, actual: &str) -> bool {
             "word" | "winword" => "microsoft word".into(),
             "excel" => "microsoft excel".into(),
             "powerpoint" | "powerpnt" => "microsoft powerpoint".into(),
+            "outlook" => "microsoft outlook".into(),
             "mspaint" => "paint".into(),
             "explorer" => "file explorer".into(),
             "teams" | "ms-teams" => "microsoft teams".into(),
@@ -1200,6 +1201,8 @@ mod tests {
         ));
         assert!(same_app("Google Chrome", "chrome.exe"));
         assert!(!same_app("Calendar", "Not Calendar"));
+        assert!(same_app("Microsoft Outlook", "OUTLOOK.EXE"));
+        assert!(!same_app("Microsoft Outlook", "OtherOutlook.exe"));
     }
 }
 
@@ -1224,7 +1227,8 @@ mod windows_launch_tests {
         ] {
             let nav = parse(&format!("open {name}"));
             assert_eq!(nav.as_ref().map(Navigation::target), Some(app), "{name}");
-            assert!(crate::platform::windows_executable(app).is_ok(), "{app}");
+            let exe = crate::platform::windows_executable(app).unwrap();
+            assert!(same_app(app, &exe), "{app} -> {exe}");
         }
         // Still only what the Windows launcher recognizes.
         assert!(parse("open rundll32").is_none());

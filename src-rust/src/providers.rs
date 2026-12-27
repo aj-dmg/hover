@@ -353,12 +353,12 @@ impl ProcessTree {
         };
         let job = child.raw_handle().and_then(|process| unsafe {
             let job = CreateJobObjectW(None, PCWSTR::null()).ok()?;
-            if AssignProcessToJobObject(job, HANDLE(process)).is_err() {
+            if kill_on_close(job, true).is_err()
+                || AssignProcessToJobObject(job, HANDLE(process)).is_err()
+            {
                 let _ = CloseHandle(job);
                 return None;
             }
-            // Quitting ends Hover without running Drop.
-            kill_on_close(job, true);
             Some(job.0 as isize)
         });
         Self {
@@ -391,7 +391,7 @@ impl Drop for ProcessTree {
             let job = HANDLE(job as *mut std::ffi::c_void);
             unsafe {
                 if self.finished {
-                    kill_on_close(job, false);
+                    let _ = kill_on_close(job, false);
                 } else {
                     let _ = TerminateJobObject(job, 1);
                 }
@@ -406,12 +406,24 @@ pub(crate) fn spawn_tree(c: &mut Command) -> std::io::Result<(Child, ProcessTree
     c.process_group(0);
     let child = c.spawn()?;
     let tree = ProcessTree::new(&child);
+    // Do not hand the task to a launcher that Hover cannot supervise.
+    #[cfg(windows)]
+    if tree.job.is_none() {
+        let mut child = child;
+        let _ = child.start_kill();
+        return Err(std::io::Error::other(
+            "Windows could not supervise this CLI request",
+        ));
+    }
     Ok((child, tree))
 }
 /// Whether closing the last handle to a job, which Windows also does when Hover
 /// exits, ends every process in it.
 #[cfg(windows)]
-unsafe fn kill_on_close(job: windows::Win32::Foundation::HANDLE, on: bool) {
+unsafe fn kill_on_close(
+    job: windows::Win32::Foundation::HANDLE,
+    on: bool,
+) -> windows::core::Result<()> {
     use windows::Win32::System::JobObjects::{
         JobObjectExtendedLimitInformation, SetInformationJobObject,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -420,12 +432,12 @@ unsafe fn kill_on_close(job: windows::Win32::Foundation::HANDLE, on: bool) {
     if on {
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     }
-    let _ = SetInformationJobObject(
+    SetInformationJobObject(
         job,
         JobObjectExtendedLimitInformation,
         std::ptr::from_ref(&limits).cast(),
         std::mem::size_of_val(&limits) as u32,
-    );
+    )
 }
 pub(crate) async fn output(
     mut c: Command,

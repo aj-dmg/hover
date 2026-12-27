@@ -363,7 +363,6 @@ pub struct Prefs {
     pub highlight: crate::theme::Highlight,
     pub highlight_size: crate::theme::HighlightSize,
     pub cursor_size: crate::theme::CursorSize,
-    // Stays last, so dropping a default line above never leaves a stray comma.
     pub theme: crate::theme::Theme,
 }
 impl Default for Prefs {
@@ -1017,22 +1016,33 @@ impl Keys {
         Self::for_prefs(true, p)
     }
 }
-/// The saved form of preferences. Appearance choices added after 0.9.13 are
-/// left out while they are at their defaults, because earlier versions reject
-/// unknown fields and start in recovery. Windows still receive every field.
+/// Older releases reject unknown preferences. Omit unchanged additions on
+/// disk only. The UI still needs the complete set of fields for editing.
 fn saved_form(p: &Prefs) -> Result<String> {
-    const DEFAULTS: [&str; 4] = [
-        r#"  "accent": "","#,
-        r#"  "highlight": "corners","#,
-        r#"  "highlight_size": "standard","#,
-        r#"  "cursor_size": "standard","#,
-    ];
-    // Strings escape newlines, so each of these can only match a whole field.
-    Ok(serde_json::to_string_pretty(p)?
-        .split('\n')
-        .filter(|line| !DEFAULTS.contains(line))
-        .collect::<Vec<_>>()
-        .join("\n"))
+    let mut saved = serde_json::to_value(p)?;
+    let fields = saved
+        .as_object_mut()
+        .context("Expected a settings object")?;
+    for (key, unchanged) in [
+        ("accent", p.accent.is_empty()),
+        (
+            "highlight",
+            p.highlight == crate::theme::Highlight::default(),
+        ),
+        (
+            "highlight_size",
+            p.highlight_size == crate::theme::HighlightSize::default(),
+        ),
+        (
+            "cursor_size",
+            p.cursor_size == crate::theme::CursorSize::default(),
+        ),
+    ] {
+        if unchanged {
+            fields.remove(key);
+        }
+    }
+    Ok(serde_json::to_string_pretty(&saved)?)
 }
 
 fn parse_saved(data: &[u8]) -> Option<Prefs> {
@@ -1456,8 +1466,7 @@ mod tests {
         for name in NAMES {
             assert!(!saved.contains(&format!("\"{name}\":")), "{name}");
         }
-        assert!(saved.starts_with("{\n  \"vessel\": "));
-        assert!(saved.ends_with("\"theme\": \"system\"\n}"));
+        assert_eq!(serde_json::from_str::<Prefs>(&saved).unwrap(), p);
         // The windows still receive every field.
         let sent = serde_json::to_value(&p).unwrap();
         assert!(NAMES.iter().all(|name| sent.get(name).is_some()));

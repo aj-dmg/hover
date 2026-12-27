@@ -2,6 +2,16 @@
 
 All notable changes to Hover are documented here.
 
+## [0.9.16] - 2026-12-27
+
+Thanks to [@louisdibiasi](https://github.com/louisdibiasi) for all six contributions.
+
+- Stop and timeout now clean up Codex launcher processes and their child tools. Stuck account checks use the same cleanup. Quitting Hover on Windows closes supervised CLI requests (#34, #38).
+- Hover recognizes more Windows app names locally, including File Explorer, Paint, Office, Teams, Opera and Vivaldi. The existing launch restrictions still apply (#35).
+- Appearance adds color presets, a custom picker, target highlight styles and sizes, and cursor sizes. Approval colors stay fixed. Restore defaults before downgrading to avoid recovery mode in an older build (#36).
+- Safety mode recognizes additional Windows shells and system tools by executable name and requests review (#37).
+- The Windows doctor command now distinguishes an unchecked microphone from a denied one. Its JSON format is unchanged (#39).
+
 ## [0.9.15] - 2026-12-27
 
 - Type **Read screen** to check the captured app, title when available, content type and recipient before sharing. Escape cancels. Approval uses only the reviewed snapshot. Existing safety stops still apply. This addresses the unexpected window reported in #13.

@@ -381,7 +381,13 @@ Click the model name in chat to pick a model for the current provider. You can c
 
 Hover follows your system appearance by default. To keep it light or dark, open **Console > Connections > Integrations > Appearance**, choose a theme and click **Save settings**.
 
-The same panel sets an accent color: keep the built-in blue, pick a preset or choose any color. Hover lightens or darkens a choice that would be hard to read in light or dark mode, using the same contrast checks as Omarchy themes. Approval windows keep their built-in colors. You can also draw the target highlight as corners, an outline or a tint, in two sizes, and set the size of the collapsed cursor. An Omarchy theme brings its own accent.
+Pick an accent preset or use the color picker. Hover adjusts hard-to-read colors for light and dark mode. Approval windows keep their built-in colors, and an active Omarchy palette keeps its own accent. You can also choose corners, an outline or a tint for targets, change the highlight size and resize the collapsed cursor. [Test details `V41`](docs/VERIFICATION.md#records)
+
+<p align="center">
+  <img src="docs/img/appearance-violet.png" width="720" alt="Appearance settings with a violet accent, large tinted target highlight and small cursor.">
+</p>
+
+Before downgrading to 0.9.15 or earlier, save **Hover blue**, **Corners**, and **Standard** for both sizes. Earlier builds open in Device only recovery mode if they find these new preferences.
 
 <p align="center">
   <img src="docs/img/chat-model-dark.png" width="316" alt="Hover in dark mode with the Codex model picker open in chat.">
@@ -445,7 +451,9 @@ Hover was built and filmed on a Mac. The [verification log](docs/VERIFICATION.md
 | Voice | Local mic check and hold to talk tested with simulated input `V25`. A live provider call remains unverified for this release | Not verified | Not verified |
 | Saved keys | Keychain | Credential Manager | Environment or `~/.env` only |
 
-On Windows, Hover can launch only recognized applications. If an app is unavailable, open it yourself before asking Hover to work in it.
+On Windows, try **Open File Explorer**, **Open Paint** or **Open Word**. Hover recognizes these names locally, along with Excel, PowerPoint, Outlook, Teams, OneNote, Opera and Vivaldi. The app must be installed. Hover still limits launches to recognized applications. If one is unavailable, open it yourself before asking Hover to work in it.
+
+In Safety mode, expect a review for actions in PowerShell 7, Git Bash, WSL, Registry Editor, Settings and Windows Security. On Windows, **doctor** reports that it has not checked the microphone. Use the microphone test in Connections to check it directly. [Test details `V42`](docs/VERIFICATION.md#records)
 
 If you are on Windows, expect rough edges and please [report what you find](https://github.com/promptadvisers/hover/issues). If you are on Linux, read [docs/LINUX.md](docs/LINUX.md) first.
 

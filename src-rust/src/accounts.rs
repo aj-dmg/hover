@@ -469,10 +469,7 @@ impl Codex {
     }
     async fn close(&mut self) {
         self.child.stdin.take();
-        if timeout(Duration::from_millis(350), self.child.wait())
-            .await
-            .is_ok()
-        {
+        if let Ok(Ok(_)) = timeout(Duration::from_millis(350), self.child.wait()).await {
             self.tree.finished = true;
         } else {
             let _ = self.child.kill().await;
@@ -1043,9 +1040,13 @@ mod tests {
             .await
             .unwrap();
         let started = dir.path().join("started");
-        while !started.exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        timeout(Duration::from_secs(5), async {
+            while !started.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("launcher never started");
         client.close().await;
         drop(client);
         tokio::time::sleep(Duration::from_secs(5)).await;
