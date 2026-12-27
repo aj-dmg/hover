@@ -51,7 +51,7 @@ Follow these four steps in order so you confirm permissions and your model befor
 1. **[Install Hover](#1-install-hover)** for Mac (signed and notarized) or Windows (experimental).
 2. **[Connect one model](#2-pick-one-connection)** in **Console > Connections > Execution** (ChatGPT via Codex CLI, Claude via Claude Code, an API key, or local Ollama/LM Studio).
 3. **[Run Check Hover](#check-hover)** (`Connections > Check Hover`) to verify Accessibility, Input Monitoring, microphone, text reply, and (optional) image understanding.
-4. **[Run 3 test commands](#3-open-the-command-bar)** in Safety mode: `Open Notes`, then `Read screen`, then `Scroll down` on a regular page.
+4. **[Run 3 test commands](#3-open-the-command-bar)** in Safety mode: `Open Notes`, then `Read screen` (check the app and title before approving), then `Scroll down` on a regular page.
 
 On Linux, [opt into the Hyprland preview](docs/LINUX.md#setup-on-hyprland) with `HOVER_HYPRLAND_CONTROL=1 npm run dev`. [Compare platforms](#status-at-a-glance).
 
@@ -190,6 +190,30 @@ To try typing on Mac, bring an empty plain text document in TextEdit to the fron
 If TextEdit is closed or showing its Open Panel, you can type `Open TextEdit and type "hello from Hover" inside a new TextEdit document.` Hover waits for the launched window, handles the **New Document** button on the Open Panel, accepts ordinary prose words and punctuation in short typing requests and checks for a blank **Untitled** document before typing. If TextEdit uses a different language or already has a saved file open, create a blank document with **Command+N** and use the typing step above. Hover won’t choose a file for you.
 
 [Hover 0.9.1](CHANGELOG.md#091---2026-12-22) fixes a false “A different app is covering this control” warning on macOS 27 when Notification Center is transparent. If a banner covers the field, wait for it to clear before trying again.
+
+### Confirm the window before sharing
+
+Bring a disposable document to the front. Type **Read screen** in Hover. Check the app, window title when available, recipient and whether an image is included. If you see the wrong app, press **Escape**, refocus the document and try again. A host app that takes focus can become the target. Keep other assistants from operating the bar during this check.
+
+<p align="center">
+  <img src="docs/img/confirm-window.png" width="424" alt="The local approval card identifies Preview and sample.png before sending text and an image to Gemini.">
+</p>
+
+**Approve once** shares the captured view shown by that card. Switching windows while the card is open does not replace it. Private windows and unsafe content can still stop the read locally. This confirmation applies to the typed **Read screen** command, including YOLO. Other questions, voice requests and connected tools keep their existing behavior. [Test details `V39`](docs/VERIFICATION.md#records)
+
+### Ask Claude or compare two answers
+
+Sign in to Claude Code in [Connections](INTEGRATIONS.md#about-subscription-sign-ins). Try **Ask Claude to explain a database index**. For a second opinion, sign in to Codex too and try **Ask Claude and Codex, when would you choose SQLite over a JSON file?**
+
+<p align="center">
+  <img src="docs/img/ask-models.png" width="424" alt="A local approval card shows the question and names both recipients.">
+</p>
+
+Check the recipients and wording before choosing **Approve once**, even in YOLO. Hover sends the question to each CLI independently, without attaching the screen, files or previous conversation. If only one answers, you still get that reply. During voice calls, short replies also go to your voice service. Device only blocks these requests. [Test details `V40`](docs/VERIFICATION.md#records)
+
+The comparison and pointing commands draw inspiration from [TerpPilot](https://github.com/OnlyTerp/TerpPilot). Hover implements them through its own local controls and provider connections.
+
+### Work across apps and displays
 
 **Using more than one display or side-by-side windows?** Ask **What apps are on each display?** to list the visible apps. On multi-monitor setups (including 3+ displays), you can target displays by position or number (**left**, **right**, **middle**, **top**, **bottom**, **display 1/2/3**). If Terminal and Chrome are side by side, generic requests like **Close this tab** still stop safely and tell you Terminal is in front. Name Chrome explicitly (for example **Close this tab in Chrome** or **Next tab in Chrome**) to activate the unique visible Chrome window and run the tab command there. If multiple Chrome windows are open, Hover stops with local choices instead of guessing.
 

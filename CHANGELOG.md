@@ -2,6 +2,12 @@
 
 All notable changes to Hover are documented here.
 
+## [0.9.15] - 2026-12-27
+
+- Type **Read screen** to check the captured app, title when available, content type and recipient before sharing. Escape cancels. Approval uses only the reviewed snapshot. Existing safety stops still apply. This addresses the unexpected window reported in #13.
+- Ask Claude a text question or compare Claude and Codex replies with one local approval. A failed provider no longer hides the other reply. Inspired by [TerpPilot](https://github.com/OnlyTerp/TerpPilot).
+- Added voice feedback for pointing at a control without clicking. Rechecked dense-page scrolling and permission handling (#31), plus TextEdit launch, focus changes and the floating bar (#32).
+
 ## [0.9.14] - 2026-12-25
 
 ### Browser tabs, side-by-side apps and multi-display targeting

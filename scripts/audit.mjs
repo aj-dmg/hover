@@ -2838,11 +2838,54 @@ const run = async (engine) => {
         await snap('scroll-read')
         await page.keyboard.press('Escape')
         assert.deepEqual((await calls('review')).at(-1).data, { nonce: 'read-scroll', allow: false })
+        await emit('review', {
+          ...(await page.evaluate(() => lab.card)),
+          nonce: 'compare',
+          rect: { x: 0, y: 0, w: 0, h: 0 },
+          label: 'Ask Claude and Codex',
+          details: 'When would you choose SQLite over a JSON file?',
+          context: 'Text only · One question',
+          reason: 'Only this question will be sent. No screen, files or tools.',
+          probability: 1,
+          expires: Date.now() + 45000,
+        })
+        assert.equal(await page.innerText('#review-context'), 'When would you choose SQLite over a JSON file?')
+        assert.equal(await page.innerText('#risk-score'), 'External request')
+        assert(await page.locator('[data-action=cancel]').evaluate((el) => el === document.activeElement))
+        await snap('confirm-models')
+        await page.keyboard.press('Escape')
+        assert.deepEqual((await calls('review')).at(-1).data, { nonce: 'compare', allow: false })
+        await emit('review', {
+          ...(await page.evaluate(() => lab.card)),
+          nonce: 'lookalike',
+          rect: { x: 25, y: 30, w: 90, h: 28 },
+          label: 'Ask Claude',
+          context: 'Text only · One question',
+          expires: Date.now() + 45000,
+        })
+        assert.equal(await page.innerText('#risk-score'), '91% risk')
+        await emit('review', {
+          ...(await page.evaluate(() => lab.card)), nonce: 'window',
+          rect: { x: 0, y: 0, w: 0, h: 0 },
+          label: 'Share this window?', context: 'Window snapshot',
+          details: 'Preview · sample.png',
+          reason: 'Text and image to Gemini. Cancel if this is the wrong window.',
+          probability: 1, expires: Date.now() + 45000,
+        })
+        assert.equal(await page.innerText('#review-context'), 'Preview · sample.png')
+        assert.equal(await page.innerText('#risk-score'), 'Screen read')
+        assert(await page.locator('[data-action=cancel]').evaluate((el) => el === document.activeElement))
+        await snap('confirm-window')
+        await page.keyboard.press('Escape')
+        assert.deepEqual((await calls('review')).at(-1).data, { nonce: 'window', allow: false })
         checks.push(name + ' confirm trusted pointer and keyboard input, cancel and nonce')
       } else {
         await page.evaluate(() => lab.fire('focus_target', lab.step))
         await snap('reticle')
         assert.equal(await page.innerText('.reticle span'), '01')
+        await emit('focus_target', { ...(await page.evaluate(() => lab.step)), step: 1, phase: 'point' })
+        assert.equal(await page.locator('.reticle').getAttribute('data-phase'), 'point')
+        assert(await page.locator('.reticle').isVisible())
         await emit('focus_target', { ...(await page.evaluate(() => lab.step)), step: 2, phase: 'blocked' })
         assert.equal(await page.innerText('.reticle span'), '02')
         await snap('blocked-reticle')
