@@ -644,7 +644,95 @@ fn unnamed_row_targets_inherit_child_text_spans_and_drop_empty_wrappers() {
     ];
     label_unnamed_targets(&mut targets, &spans);
     assert_eq!(targets.len(), 3);
-    assert_eq!(targets[0].label, "Kind Patches · 12:15 PM");
+    assert_eq!(targets[0].label, "Kind Patches");
+    assert_eq!(targets[0].context, "12:15 PM");
     assert_eq!(targets[1].label, "Send");
     assert_eq!(targets[2].label, "Text field");
+}
+
+#[test]
+fn nested_aria_row_and_item_wrappers_collapse_to_one_target() {
+    let outer = Rect {
+        x: 10.,
+        y: 100.,
+        w: 360.,
+        h: 72.,
+    };
+    let mid = Rect {
+        x: 14.,
+        y: 102.,
+        w: 352.,
+        h: 68.,
+    };
+    let inner = Rect {
+        x: 18.,
+        y: 104.,
+        w: 344.,
+        h: 64.,
+    };
+    let other_row = Rect {
+        x: 10.,
+        y: 260.,
+        w: 360.,
+        h: 72.,
+    };
+    let mut targets = vec![
+        model::Target {
+            role: "row".into(),
+            label: "Kind Patches".into(),
+            context: "Unread".into(),
+            rect: outer,
+            ..Default::default()
+        },
+        model::Target {
+            role: "row".into(),
+            label: "Kind Patches".into(),
+            rect: mid,
+            ..Default::default()
+        },
+        model::Target {
+            role: "item".into(),
+            label: "kind patches".into(),
+            rect: inner,
+            ..Default::default()
+        },
+        model::Target {
+            role: "row".into(),
+            label: "Kind Patches".into(),
+            rect: other_row,
+            ..Default::default()
+        },
+    ];
+    label_unnamed_targets(&mut targets, &[]);
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[0].role, "item");
+    assert_eq!(targets[0].rect, inner);
+    assert_eq!(targets[0].context, "Unread");
+    assert_eq!(targets[1].rect, other_row);
+
+    // When a native button sits inside a wrapper row with the same label, the button wins.
+    let mut with_button = vec![
+        model::Target {
+            role: "row".into(),
+            label: "Open".into(),
+            context: "Row context".into(),
+            rect: outer,
+            ..Default::default()
+        },
+        model::Target {
+            role: "button".into(),
+            label: "Open".into(),
+            rect: Rect {
+                x: 280.,
+                y: 120.,
+                w: 70.,
+                h: 32.,
+            },
+            ..Default::default()
+        },
+    ];
+    label_unnamed_targets(&mut with_button, &[]);
+    assert_eq!(with_button.len(), 1);
+    assert_eq!(with_button[0].role, "button");
+    assert_eq!(with_button[0].context, "Row context");
 }

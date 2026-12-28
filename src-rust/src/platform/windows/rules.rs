@@ -666,7 +666,8 @@ pub fn scale_pointer_delta(dx: i32, dy: i32, dpi: u32) -> (f64, f64) {
 
 /// Fill empty labels on non-editable targets (such as ARIA grid rows/items in
 /// WhatsApp Web or Slack) from child text spans inside the target rectangle,
-/// then drop empty wrapper `"row"` / `"item"` targets.
+/// drop empty wrapper `"row"` / `"item"` targets, and collapse nested ARIA
+/// wrapper duplicates that share the same label and overlap.
 pub fn label_unnamed_targets(
     targets: &mut Vec<crate::model::Target>,
     spans: &[crate::model::Span],
@@ -687,22 +688,109 @@ pub fn label_unnamed_targets(
             })
             .collect();
         inside.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-        let mut picked: Vec<&str> = Vec::with_capacity(3);
+        let mut picked: Vec<&str> = Vec::with_capacity(4);
         for (_, _, text) in inside {
             if !picked.contains(&text) {
                 picked.push(text);
-                if picked.len() >= 3 {
+                if picked.len() >= 4 {
                     break;
                 }
             }
         }
         if !picked.is_empty() {
-            t.label = crate::model::short(&picked.join(" · "), 140);
+            t.label = crate::model::short(picked[0], 140);
+            if picked.len() > 1 && t.context.trim().is_empty() {
+                t.context = crate::model::short(&picked[1..].join(" · "), 240);
+            }
         }
     }
     targets.retain(|t| {
         t.editable
             || !t.label.trim().is_empty()
             || !matches!(t.role.as_str(), "row" | "item")
+    });
+    dedup_nested_targets(targets);
+}
+
+fn overlap_ratio(a: Rect, b: Rect) -> f64 {
+    if !a.valid() || !b.valid() {
+        return 0.0;
+    }
+    let left = a.x.max(b.x);
+    let top = a.y.max(b.y);
+    let right = (a.x + a.w).min(b.x + b.w);
+    let bottom = (a.y + a.h).min(b.y + b.h);
+    if right <= left || bottom <= top {
+        return 0.0;
+    }
+    let inter = (right - left) * (bottom - top);
+    let smaller = (a.w * a.h).min(b.w * b.h);
+    if smaller <= 0.0 {
+        0.0
+    } else {
+        inter / smaller
+    }
+}
+
+fn dedup_nested_targets(targets: &mut Vec<crate::model::Target>) {
+    let is_wrapper = |role: &str| matches!(role, "row" | "item");
+    let prefers_first = |a: &crate::model::Target, b: &crate::model::Target| -> bool {
+        let a_wrap = is_wrapper(&a.role);
+        let b_wrap = is_wrapper(&b.role);
+        if a_wrap != b_wrap {
+            return !a_wrap;
+        }
+        let area_a = a.rect.w * a.rect.h;
+        let area_b = b.rect.w * b.rect.h;
+        if (area_a - area_b).abs() > 1.0 {
+            return area_a < area_b;
+        }
+        if a.role != b.role {
+            return a.role == "row";
+        }
+        true
+    };
+    let len = targets.len();
+    let mut dropped = vec![false; len];
+    for i in 0..len {
+        if dropped[i] || targets[i].editable {
+            continue;
+        }
+        let label_i = targets[i].label.trim().to_lowercase();
+        if label_i.is_empty() {
+            continue;
+        }
+        for j in (i + 1)..len {
+            if dropped[j] || targets[j].editable {
+                continue;
+            }
+            if !is_wrapper(&targets[i].role) && !is_wrapper(&targets[j].role) {
+                continue;
+            }
+            if targets[j].label.trim().to_lowercase() != label_i {
+                continue;
+            }
+            if overlap_ratio(targets[i].rect, targets[j].rect) < 0.80 {
+                continue;
+            }
+            let (keep, drop) = if prefers_first(&targets[i], &targets[j]) {
+                (i, j)
+            } else {
+                (j, i)
+            };
+            if targets[keep].context.trim().is_empty() && !targets[drop].context.trim().is_empty() {
+                targets[keep].context = targets[drop].context.clone();
+            }
+            dropped[drop] = true;
+            if drop == i {
+                break;
+            }
+        }
+    }
+    let mut idx = 0usize;
+    targets.retain(|_| {
+        let keep = !dropped[idx];
+        idx += 1;
+        keep
     });
 }
