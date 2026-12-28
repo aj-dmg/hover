@@ -1373,6 +1373,7 @@ impl DesktopDriver for Native {
             if GetForegroundWindow() == target {
                 return Ok(true);
             }
+            let _ = AllowSetForegroundWindow(w.pid);
             let _ = BringWindowToTop(target);
             let _ = SetForegroundWindow(target);
             let settled = rules::poll(FOCUS_SETTLE, Duration::from_millis(15), || {
@@ -1466,6 +1467,7 @@ impl DesktopDriver for Native {
         ticket: u64,
     ) -> Result<()> {
         ensure!(lock.live(ticket), "Stopped before switching tabs");
+        self.focus(win).context("Browser window is not in front")?;
         unsafe {
             ensure!(
                 GetForegroundWindow() == hwnd(win) && pid(hwnd(win)) == win.pid,
@@ -1504,6 +1506,7 @@ impl DesktopDriver for Native {
             self.select_browser_tab(win, tab, lock, ticket)?;
             thread::sleep(Duration::from_millis(40));
         }
+        self.focus(win).context("Browser window is not in front")?;
         let vk = if forward { VK_NEXT } else { VK_PRIOR };
         for _ in 0..steps {
             ensure!(
@@ -1532,6 +1535,7 @@ impl DesktopDriver for Native {
         ticket: u64,
     ) -> Result<()> {
         ensure!(lock.live(ticket), "Stopped before closing tab");
+        self.focus(win).context("Browser window is not in front")?;
         unsafe {
             ensure!(
                 GetForegroundWindow() == hwnd(win) && pid(hwnd(win)) == win.pid,
