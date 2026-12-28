@@ -1199,6 +1199,35 @@ fn observe_window(win: &WindowInfo, pixels: bool, require_foreground: bool) -> R
     f.index()?;
     Ok(f)
 }
+unsafe fn hand_foreground(target: HWND, target_pid: u32) {
+    let _ = AllowSetForegroundWindow(target_pid);
+    // Windows only lets the foreground thread hand focus away. Since focus()
+    // and activate_window() run on worker threads, attach to the foreground
+    // and target input queues for this single transfer.
+    let fg = GetForegroundWindow();
+    let fg_thread = if fg.is_invalid() {
+        0
+    } else {
+        GetWindowThreadProcessId(fg, None)
+    };
+    let target_thread = GetWindowThreadProcessId(target, None);
+    let me = GetCurrentThreadId();
+    let attached_fg =
+        fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool();
+    let attached_target = target_thread != 0
+        && target_thread != me
+        && target_thread != fg_thread
+        && AttachThreadInput(me, target_thread, true).as_bool();
+    let _ = BringWindowToTop(target);
+    let _ = SetForegroundWindow(target);
+    if attached_target {
+        let _ = AttachThreadInput(me, target_thread, false);
+    }
+    if attached_fg {
+        let _ = AttachThreadInput(me, fg_thread, false);
+    }
+}
+
 impl DesktopDriver for Native {
     fn permissions(&self) -> Permissions {
         // Windows has no switch for these. Asking for the window in front
@@ -1486,24 +1515,7 @@ impl DesktopDriver for Native {
             if GetForegroundWindow() == target {
                 return Ok(true);
             }
-            let _ = AllowSetForegroundWindow(w.pid);
-            // Windows only lets the foreground thread hand focus away. While a
-            // voice call runs, Hover may not be in front, so borrow the input
-            // queue of the current foreground thread for this one request.
-            let fg = GetForegroundWindow();
-            let fg_thread = if fg.is_invalid() {
-                0
-            } else {
-                GetWindowThreadProcessId(fg, None)
-            };
-            let me = GetCurrentThreadId();
-            let attached =
-                fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool();
-            let _ = BringWindowToTop(target);
-            let _ = SetForegroundWindow(target);
-            if attached {
-                let _ = AttachThreadInput(me, fg_thread, false);
-            }
+            hand_foreground(target, w.pid);
             let settled = rules::poll(FOCUS_SETTLE, Duration::from_millis(15), || {
                 (GetForegroundWindow() == target).then_some(())
             });
@@ -1748,9 +1760,7 @@ impl DesktopDriver for Native {
                     bail!("Return to the selected window");
                 }
                 unsafe {
-                    let _ = AllowSetForegroundWindow(w.pid);
-                    let _ = BringWindowToTop(target);
-                    let _ = SetForegroundWindow(target);
+                    hand_foreground(target, w.pid);
                 }
                 // Windows answers before the change is finished.
                 let settled = rules::poll(Duration::from_millis(170), step, || {

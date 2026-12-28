@@ -142,6 +142,7 @@ const STOP_REASONS: &[StopReason] = &[
             "Another app took focus",
             "Window changed during scan",
             "Window changed",
+            "Return to the selected window",
         ],
     ),
     (
