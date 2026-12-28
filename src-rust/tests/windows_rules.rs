@@ -439,3 +439,109 @@ fn window_tiles_compensate_for_invisible_borders_and_reject_clamped_results() {
     assert!(!tile_matches(Rect { y: 0., ..half }, half));
     assert!(tile_outer(half, half, Rect { x: 0., ..half }).is_none());
 }
+
+#[test]
+fn password_restriction_only_triggers_for_visible_or_unreadable_edit_controls() {
+    assert!(password_restricts_window(Some(true), true, false, true));
+    assert!(password_restricts_window(Some(true), false, false, true));
+    assert!(!password_restricts_window(Some(true), true, true, true));
+    assert!(!password_restricts_window(Some(true), true, false, false));
+    assert!(!password_restricts_window(Some(false), true, false, true));
+    assert!(password_restricts_window(None, true, false, true));
+    assert!(!password_restricts_window(None, false, false, true));
+    assert!(!password_restricts_window(None, true, true, true));
+    assert!(!password_restricts_window(None, true, false, false));
+}
+
+#[test]
+fn start_menu_indexer_finds_safe_apps_and_blocks_system_tools() {
+    let menu = tempfile::tempdir().unwrap();
+    let nested = menu.path().join("OpenWhispr");
+    std::fs::create_dir(&nested).unwrap();
+    for file in [
+        "Blender.lnk",
+        "Steam.lnk",
+        "Command Prompt.lnk",
+        "Windows PowerShell.lnk",
+        "Registry Editor.lnk",
+        "cmd.lnk",
+        "Uninstall OpenWhispr.lnk",
+        "Remove Blender.lnk",
+        "Steam Website.lnk",
+        "Blender Readme.lnk",
+        "Run.lnk",
+    ] {
+        std::fs::write(menu.path().join(file), "").unwrap();
+    }
+    std::fs::write(nested.join("OpenWhispr.lnk"), "").unwrap();
+
+    let index = index_start_menu_shortcuts(&[menu.path().to_owned()]);
+    assert_eq!(
+        lookup_start_menu_shortcut(&index, "OpenWhispr").map(|(n, _)| n),
+        Some("OpenWhispr".into())
+    );
+    assert_eq!(
+        lookup_start_menu_shortcut(&index, "open whispr").map(|(n, _)| n),
+        Some("OpenWhispr".into())
+    );
+    assert_eq!(
+        lookup_start_menu_shortcut(&index, "blender").map(|(n, _)| n),
+        Some("Blender".into())
+    );
+    assert_eq!(
+        lookup_start_menu_shortcut(&index, "steam.exe").map(|(n, _)| n),
+        Some("Steam".into())
+    );
+
+    for blocked in [
+        "Command Prompt",
+        "Windows PowerShell",
+        "Registry Editor",
+        "cmd",
+        "Uninstall OpenWhispr",
+        "Remove Blender",
+        "Steam Website",
+        "Blender Readme",
+        "Run",
+        "../Blender",
+        "C:\\Windows\\notepad.exe",
+    ] {
+        assert!(
+            lookup_start_menu_shortcut(&index, blocked).is_none(),
+            "should block {blocked}"
+        );
+    }
+}
+
+#[test]
+fn center_and_move_display_rects_fit_within_target_work_area() {
+    let work = Rect {
+        x: -1920.,
+        y: 0.,
+        w: 1920.,
+        h: 1040.,
+    };
+    let small = Rect {
+        x: 100.,
+        y: 100.,
+        w: 800.,
+        h: 600.,
+    };
+    assert_eq!(
+        center_rect(work, small),
+        Some(Rect {
+            x: -1360.,
+            y: 220.,
+            w: 800.,
+            h: 600.,
+        })
+    );
+    let oversized = Rect {
+        x: 0.,
+        y: 0.,
+        w: 2560.,
+        h: 1440.,
+    };
+    assert_eq!(move_to_display_rect(work, oversized), Some(work));
+    assert!(center_rect(Rect::default(), small).is_none());
+}

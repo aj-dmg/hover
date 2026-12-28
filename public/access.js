@@ -55,7 +55,10 @@ export function accessPrompt(state, issue = '', setup = false) {
       steps,
       restart: true,
       label: 'Reconnecting input',
-      hint: 'Access is on, but the input listener is offline. Restart Hover, or remove and re-add Hover in Input Monitoring.',
+      hint:
+        state.supports?.platform === 'windows'
+          ? 'The Windows input listener is offline. Fully quit and reopen Hover.'
+          : 'Access is on, but the input listener is offline. Restart Hover, or remove and re-add Hover in Input Monitoring.',
     }
   return { steps, label: '', hint: 'Desktop control is ready.' }
 }
@@ -86,7 +89,7 @@ export function safetyStopMessage(message) {
 
 // Match only known stop reasons. Never render an instruction, URL or
 // action supplied by a page or provider as part of Hover's own help.
-export function desktopHint(message) {
+export function desktopHint(message, platform = '') {
   switch (normalizeKnownMessage(message)) {
     case 'A different app is covering this control':
     case 'Another window of this app is in front':
@@ -113,7 +116,9 @@ export function desktopHint(message) {
       return 'Name the row, section or window with the control, exactly as it appears on screen.'
     case 'Input monitor unavailable':
     case 'Desktop control is reconnecting. Restart Hover if the input monitor stays offline.':
-      return 'Open Desktop setup. Check Accessibility and Input Monitoring. If both are on, fully quit and reopen Hover.'
+      return platform === 'windows'
+        ? 'The Windows input listener is offline. Fully quit and reopen Hover.'
+        : 'Open Desktop setup. Check Accessibility and Input Monitoring. If both are on, fully quit and reopen Hover.'
     case 'Screen reading stopped before model access. A local check flagged possible untrusted instructions.':
       return 'Open Activity to see which app and category triggered the local check. Review the active window and keep safety checks on.'
     case 'A control label or its context suggested skipping a safety check. The model was not asked. Check visible permission controls.':

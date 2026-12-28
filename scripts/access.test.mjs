@@ -150,3 +150,33 @@ test('macOS source runs still require restarting for Screen Recording and stale 
   assert.match(stale.hint, /Restart Hover/)
   assert.match(stale.hint, /Input Monitoring/)
 })
+
+test('Windows offline input listener gives Windows-specific restart guidance', () => {
+  const winOffline = accessPrompt(
+    {
+      permissions: { accessibility: true, monitor_allowed: true, monitor: false },
+      prefs: { screen: true },
+      can_reveal: false,
+      supports: { platform: 'windows' },
+    },
+    'Input monitor unavailable',
+  )
+  assert.equal(winOffline.label, 'Reconnecting input')
+  assert.equal(winOffline.restart, true)
+  assert.equal(winOffline.hint, 'The Windows input listener is offline. Fully quit and reopen Hover.')
+  assert.doesNotMatch(winOffline.hint, /Input Monitoring/)
+
+  assert.equal(
+    desktopHint('Input monitor unavailable', 'windows'),
+    'The Windows input listener is offline. Fully quit and reopen Hover.',
+  )
+  assert.equal(
+    desktopHint(
+      'Desktop control is reconnecting. Restart Hover if the input monitor stays offline.',
+      'windows',
+    ),
+    'The Windows input listener is offline. Fully quit and reopen Hover.',
+  )
+  assert.match(desktopHint('Input monitor unavailable', 'macos'), /Input Monitoring/)
+  assert.match(desktopHint('Input monitor unavailable'), /Input Monitoring/)
+})

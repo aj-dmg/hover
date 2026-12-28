@@ -2,6 +2,7 @@
 //! `tests/windows_rules.rs` can check them on every platform.
 use crate::model::Rect;
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
@@ -428,4 +429,213 @@ pub fn tile_matches(actual: Rect, half: Rect) -> bool {
         && (actual.y - half.y).abs() <= 2.
         && (actual.x + actual.w - half.x - half.w).abs() <= 2.
         && (actual.y + actual.h - half.y - half.h).abs() <= 2.
+}
+
+/// Whether a UI Automation element's `IsPassword` state should restrict the whole window.
+/// Visible password inputs always restrict. Hidden/offscreen password inputs and non-edit
+/// elements whose `IsPassword` property could not be read do not lock out the entire window.
+pub fn password_restricts_window(
+    is_password: Option<bool>,
+    is_edit: bool,
+    offscreen: bool,
+    bounds_in_window: bool,
+) -> bool {
+    match is_password {
+        Some(true) => !offscreen && bounds_in_window,
+        Some(false) => false,
+        None => is_edit && !offscreen && bounds_in_window,
+    }
+}
+
+/// Reject Start Menu shortcuts for shells, system/admin utilities, uninstallers, and help links.
+pub fn blocked_start_menu_app(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower).trim();
+    if stem.is_empty() {
+        return true;
+    }
+    const EXACT_BLOCKED: &[&str] = &[
+        "cmd",
+        "command prompt",
+        "powershell",
+        "windows powershell",
+        "pwsh",
+        "terminal",
+        "windows terminal",
+        "wt",
+        "regedit",
+        "registry editor",
+        "rundll32",
+        "shutdown",
+        "logoff",
+        "task manager",
+        "taskmgr",
+        "control panel",
+        "run",
+        "wscript",
+        "cscript",
+        "mshta",
+        "msiexec",
+        "uninstall",
+        "help",
+        "readme",
+        "documentation",
+        "website",
+        "license",
+    ];
+    if EXACT_BLOCKED.contains(&stem) {
+        return true;
+    }
+    if stem.starts_with("remove ")
+        || stem.starts_with("uninstall ")
+        || stem.starts_with("uninstall-")
+        || stem.starts_with("windows powershell")
+        || stem.starts_with("command prompt")
+        || stem.starts_with("developer command prompt")
+        || stem.starts_with("developer powershell")
+    {
+        return true;
+    }
+    let words: Vec<&str> = stem
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.iter().any(|w| {
+        matches!(
+            *w,
+            "uninstall"
+                | "uninstaller"
+                | "powershell"
+                | "regedit"
+                | "rundll32"
+                | "cmd"
+                | "pwsh"
+                | "wscript"
+                | "cscript"
+                | "mshta"
+                | "msiexec"
+                | "taskmgr"
+                | "shutdown"
+                | "logoff"
+                | "readme"
+                | "license"
+        )
+    }) || stem.ends_with(" documentation")
+        || stem.ends_with(" website")
+        || stem.ends_with(" help")
+}
+
+/// Index safe `.lnk` desktop app shortcuts from Start Menu roots (up to depth 3,
+/// capped at 512 entries per directory). First match wins so per-user shortcuts
+/// take precedence over `ProgramData`.
+pub fn index_start_menu_shortcuts(roots: &[PathBuf]) -> HashMap<String, (String, PathBuf)> {
+    fn walk(
+        dir: &Path,
+        depth: usize,
+        index: &mut HashMap<String, (String, PathBuf)>,
+    ) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut folders = Vec::new();
+        for entry in entries.flatten().take(512) {
+            let (path, Ok(kind)) = (entry.path(), entry.file_type()) else {
+                continue;
+            };
+            if kind.is_dir() && depth > 0 {
+                folders.push(path);
+                continue;
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            let is_lnk = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("lnk"));
+            if !is_lnk {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let trimmed = stem.trim();
+            let len = trimmed.chars().count();
+            if !(2..=64).contains(&len) || blocked_start_menu_app(trimmed) {
+                continue;
+            }
+            let label = trimmed.to_owned();
+            let key = trimmed.to_ascii_lowercase();
+            index.entry(key).or_insert_with(|| (label, path));
+        }
+        for folder in folders {
+            walk(&folder, depth - 1, index);
+        }
+    }
+    let mut index = HashMap::new();
+    for root in roots {
+        walk(root, 3, &mut index);
+    }
+    index
+}
+
+fn compact_alnum(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Safely look up a Start Menu shortcut by exact lowercase name or a unique
+/// alphanumeric-normalized match (so `"open whispr"` finds `"OpenWhispr.lnk"`).
+pub fn lookup_start_menu_shortcut(
+    index: &HashMap<String, (String, PathBuf)>,
+    query: &str,
+) -> Option<(String, PathBuf)> {
+    let trimmed = query.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(['/', '\\', ':', '\0'])
+        || trimmed.contains("..")
+        || trimmed.chars().any(char::is_control)
+        || blocked_start_menu_app(trimmed)
+    {
+        return None;
+    }
+    let key = trimmed.to_ascii_lowercase();
+    let key = key.strip_suffix(".exe").unwrap_or(&key).trim();
+    if let Some(hit) = index.get(key) {
+        return Some(hit.clone());
+    }
+    let wanted = compact_alnum(key);
+    if wanted.len() < 3 {
+        return None;
+    }
+    let mut found: Option<&(String, PathBuf)> = None;
+    for (k, val) in index {
+        if compact_alnum(k) == wanted {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(val);
+        }
+    }
+    found.cloned()
+}
+
+/// Center `visible` within `work`, clamping width and height when larger than `work`.
+pub fn center_rect(work: Rect, visible: Rect) -> Option<Rect> {
+    if !work.valid() || !visible.valid() {
+        return None;
+    }
+    let w = visible.w.min(work.w);
+    let h = visible.h.min(work.h);
+    let x = work.x + ((work.w - w) / 2.).round();
+    let y = work.y + ((work.h - h) / 2.).round();
+    let out = Rect { x, y, w, h };
+    out.valid().then_some(out)
+}
+
+/// Fit `visible` inside `target_work` (preserving size when it fits) and center it there.
+pub fn move_to_display_rect(target_work: Rect, visible: Rect) -> Option<Rect> {
+    center_rect(target_work, visible)
 }

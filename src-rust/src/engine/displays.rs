@@ -695,7 +695,6 @@ impl Run<'_> {
             if let WindowProcedure::Tile(side @ ("left" | "right"), None) = proc {
                 return self.tile_windows_app(c, side).await.map(Some);
             }
-            bail!("On Windows, try Tile this window left or Tile this window right.");
         }
         let done = match proc {
             WindowProcedure::Hide(app) => {

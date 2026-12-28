@@ -385,7 +385,7 @@ export function consoleView() {
   <article>
     <header class="app-head">
       <div class="voice-brand">${mark}<b>Hover</b></div>
-      <div class="vessel">${icon('stack-simple')}${select('vessel', executors, 'Active execution model', 'bare')}</div><span class="divider"></span><button class="reflex-link" data-tab="connections" data-destination="planner">${icon('lightning')}<span id="reflex-label"></span></button><span class="push"></span><button class="link float-launch" data-action="widget">${icon('cursor')} Command bar <kbd id="hotkey" aria-hidden="true">⌥ Space</kbd></button>${stop}
+      <div class="vessel">${icon('stack-simple')}${select('vessel', executors, 'Active execution model', 'bare')}</div><span class="divider"></span><button class="reflex-link" data-tab="connections" data-destination="planner">${icon('lightning')}<span id="reflex-label"></span></button><span class="push"></span><button class="link float-launch" data-action="widget">${icon('cursor')} Command bar <kbd id="hotkey" aria-hidden="true"></kbd></button>${stop}
       <div class="voice-window-controls">
         <button type="button" data-action="minimize-voice">${icon('minus')}Minimize</button>
         <button type="button" data-tab="session">${icon('arrow-left')}Back to Session</button>

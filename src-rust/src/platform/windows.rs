@@ -416,20 +416,41 @@ unsafe fn scan_once(win: &WindowInfo) -> Result<Frame> {
         ..Default::default()
     };
     // Every control is checked for a password, including those past the limit
-    // and those scrolled out of view.
+    // and those scrolled out of view. Visible password inputs always restrict
+    // the window; hidden/offscreen password controls and unreadable non-edit
+    // elements are skipped without locking out the entire window.
     let mut found = Vec::new();
     let mut offscreen = Vec::new();
-    for i in 0..elements.Length()? {
-        let Ok(e) = elements.GetElement(i) else {
-            f.restricted = true;
-            continue;
+    let mut unreadable = 0usize;
+    let total = elements.Length()?;
+    for i in 0..total {
+        let e = match elements.GetElement(i) {
+            Ok(el) => el,
+            Err(err) if err.code().0 as u32 == UIA_E_ELEMENTNOTAVAILABLE => {
+                return Err(err.into());
+            }
+            Err(_) => {
+                unreadable += 1;
+                continue;
+            }
         };
-        if e.CachedIsPassword().ok().is_none_or(|b| b.as_bool()) {
-            f.restricted = true;
+        let is_pw = e.CachedIsPassword().ok().map(|b| b.as_bool());
+        if is_pw != Some(false) {
+            let is_offscreen = e.CachedIsOffscreen().is_ok_and(|b| b.as_bool());
+            let bounds = rect(e.CachedBoundingRectangle().unwrap_or_default());
+            let in_win = bounds.valid() && win.bounds.contains(bounds.center());
+            let kind = e.CachedControlType().unwrap_or_default();
+            let is_edit = kind == UIA_EditControlTypeId || kind == UIA_ComboBoxControlTypeId;
+            if rules::password_restricts_window(is_pw, is_edit, is_offscreen, in_win) {
+                f.restricted = true;
+            }
             continue;
         }
         offscreen.push(e.CachedIsOffscreen().is_ok_and(|b| b.as_bool()));
         found.push(e);
+    }
+    if total > 0 && found.is_empty() && unreadable > 0 {
+        f.restricted = true;
     }
     let (order, partial) = rules::reading_order(&offscreen, MAX_ELEMENTS);
     for (position, i) in order.into_iter().enumerate() {
@@ -914,6 +935,19 @@ const OPEN_FAILED: &str =
 /// Opens a file, program or address. `Ok(false)` means Windows has nothing by
 /// that name, so nothing was started.
 fn launch(name: &str, arg: Option<&str>) -> Result<bool> {
+    let raw = match arg {
+        Some(value) => {
+            ensure!(
+                !value.contains('"') && !value.chars().any(char::is_control),
+                "Invalid destination argument"
+            );
+            Some(format!("\"{value}\""))
+        }
+        None => None,
+    };
+    launch_with_params(name, raw.as_deref())
+}
+fn launch_with_params(name: &str, raw_params: Option<&str>) -> Result<bool> {
     use ::windows::Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND},
         UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC},
@@ -923,18 +957,10 @@ fn launch(name: &str, arg: Option<&str>) -> Result<bool> {
         "Invalid destination"
     );
     let file: Vec<u16> = name.encode_utf16().chain([0]).collect();
-    let params = match arg {
+    let params = match raw_params {
         Some(value) => {
-            ensure!(
-                !value.contains('"') && !value.chars().any(|c| c.is_control()),
-                "Invalid destination argument"
-            );
-            Some(
-                format!("\"{value}\"")
-                    .encode_utf16()
-                    .chain([0])
-                    .collect::<Vec<_>>(),
-            )
+            ensure!(!value.contains('\0') && !value.chars().any(char::is_control), "Invalid destination argument");
+            Some(value.encode_utf16().chain([0]).collect::<Vec<_>>())
         }
         None => None,
     };
@@ -977,6 +1003,88 @@ fn start_menus() -> Vec<std::path::PathBuf> {
         .filter_map(std::env::var_os)
         .map(|root| std::path::Path::new(&root).join(r"Microsoft\Windows\Start Menu\Programs"))
         .collect()
+}
+fn lookup_cached_start_menu_shortcut(query: &str) -> Option<(String, std::path::PathBuf)> {
+    type Cache = std::sync::RwLock<(
+        Instant,
+        std::collections::HashMap<String, (String, std::path::PathBuf)>,
+    )>;
+    static INDEX: OnceLock<Cache> = OnceLock::new();
+    let cache = INDEX.get_or_init(|| {
+        let initial = rules::index_start_menu_shortcuts(&start_menus());
+        std::sync::RwLock::new((Instant::now(), initial))
+    });
+    if let Ok(guard) = cache.read() {
+        if guard.0.elapsed() < Duration::from_secs(60) {
+            return rules::lookup_start_menu_shortcut(&guard.1, query);
+        }
+    }
+    let fresh = rules::index_start_menu_shortcuts(&start_menus());
+    let hit = rules::lookup_start_menu_shortcut(&fresh, query);
+    if let Ok(mut guard) = cache.write() {
+        *guard = (Instant::now(), fresh);
+    }
+    hit
+}
+pub(crate) fn start_menu_app_name(raw: &str) -> Option<String> {
+    lookup_cached_start_menu_shortcut(raw).map(|(name, _)| name)
+}
+fn observe_window(win: &WindowInfo, pixels: bool, require_foreground: bool) -> Result<Frame> {
+    ensure!(
+        !private_window(win),
+        "Incognito or private window excluded"
+    );
+    // Never fall back to pixels when UI Automation could not check
+    // for password fields. Partial trees can still supply known labels.
+    let mut f = unsafe { scan(win) }.context("Windows could not inspect this window")?;
+    if unsafe { page_pending(&f) } && first_look(win.pid) {
+        rules::poll(
+            Duration::from_millis(700),
+            Duration::from_millis(100),
+            || {
+                f = unsafe { scan(win) }.ok()?;
+                (!unsafe { page_pending(&f) }).then_some(())
+            },
+        );
+    }
+    ensure!(!private_frame(&f), "Incognito or private window excluded");
+    let weak = needs_ocr(&f);
+    if !f.restricted && !f.source.contains("(partial)") && (pixels || weak) {
+        let start = Instant::now();
+        match unsafe { picture(win) } {
+            Ok((bytes, w, h)) => {
+                let encoded = jpeg(&bytes, w, h)?;
+                if weak {
+                    if ocr(&mut f, &bytes, w, h).is_err() {
+                        f.source.push_str(" (OCR unavailable)");
+                    }
+                    f.observe_visual(&encoded);
+                }
+                if pixels {
+                    f.jpeg = encoded;
+                }
+            }
+            Err(e) if f.targets.is_empty() => return Err(e),
+            Err(_) => f.source.push_str(" (pixels withheld)"),
+        }
+        f.clocks.capture = elapsed(start);
+    }
+    if require_foreground {
+        ensure!(
+            same_window(&unsafe { foreground()? }, win),
+            "Window changed during scan"
+        );
+    } else {
+        ensure!(
+            unsafe { IsWindowVisible(hwnd(win)) }.as_bool()
+                && unsafe { pid(hwnd(win)) } == win.pid,
+            "Window changed during scan"
+        );
+    }
+    grid(&mut f);
+    annotate(&mut f);
+    f.index()?;
+    Ok(f)
 }
 impl DesktopDriver for Native {
     fn permissions(&self) -> Permissions {
@@ -1026,53 +1134,75 @@ impl DesktopDriver for Native {
     }
     fn observe(&self, pixels: bool) -> Result<Frame> {
         let win = unsafe { foreground()? };
+        observe_window(&win, pixels, true)
+    }
+    fn observe_display(&self, display: u32, pixels: bool) -> Result<Frame> {
+        let screens = self.displays(true)?;
+        let screen = screens
+            .into_iter()
+            .find(|d| d.id == display)
+            .context("Display unavailable")?;
+        let win = screen
+            .windows
+            .into_iter()
+            .next()
+            .context("No visible app window on that display")?;
+        observe_window(&win, pixels, false)
+    }
+    fn place_launch(&self, display: u32, info: &LaunchInfo) -> Result<()> {
         ensure!(
-            !private_window(&win),
-            "Incognito or private window excluded"
+            info.window > 0 && info.pid > 0,
+            "Could not identify the opened window for display placement"
         );
-        // Never fall back to pixels when UI Automation could not check
-        // for password fields. Partial trees can still supply known labels.
-        let mut f = unsafe { scan(&win) }.context("Windows could not inspect this window")?;
-        if unsafe { page_pending(&f) } && first_look(win.pid) {
-            rules::poll(
-                Duration::from_millis(700),
-                Duration::from_millis(100),
-                || {
-                    f = unsafe { scan(&win) }.ok()?;
-                    (!unsafe { page_pending(&f) }).then_some(())
-                },
+        tiling::place_window_on_display(HWND(info.window as usize as *mut _), info.pid, display)
+    }
+    fn open_url_window(&self, url: &str, browser: &str) -> Result<()> {
+        valid_http_url(url)?;
+        ensure!(
+            crate::navigation::is_browser(browser),
+            "Choose a browser to open a page in a separate window on a display"
+        );
+        let exe = windows_executable(browser)?;
+        let params = format!("--new-window \"{url}\"");
+        ensure!(launch_with_params(&exe, Some(&params))?, OPEN_FAILED);
+        Ok(())
+    }
+    fn window_action(&self, action: &str, display: Option<u32>) -> Result<String> {
+        tiling::window_action(action, display)
+    }
+    fn hide_app(&self, app: &str) -> Result<bool> {
+        struct Search {
+            app: String,
+            own_pid: u32,
+            hid: bool,
+        }
+        unsafe extern "system" fn hide_matching(w: HWND, data: LPARAM) -> ::windows::core::BOOL {
+            let state = &mut *(data.0 as *mut Search);
+            let id = pid(w);
+            if id != 0
+                && id != state.own_pid
+                && IsWindowVisible(w).as_bool()
+                && !IsIconic(w).as_bool()
+                && !cloaked(w)
+                && crate::navigation::same_app(&state.app, &owner(w))
+                && ShowWindowAsync(w, SW_MINIMIZE).as_bool()
+            {
+                state.hid = true;
+            }
+            ::windows::core::BOOL(1)
+        }
+        let mut search = Search {
+            app: app.to_owned(),
+            own_pid: unsafe { GetCurrentProcessId() },
+            hid: false,
+        };
+        unsafe {
+            let _ = EnumWindows(
+                Some(hide_matching),
+                LPARAM(&mut search as *mut Search as isize),
             );
         }
-        ensure!(!private_frame(&f), "Incognito or private window excluded");
-        let weak = needs_ocr(&f);
-        if !f.restricted && !f.source.contains("(partial)") && (pixels || weak) {
-            let start = Instant::now();
-            match unsafe { picture(&win) } {
-                Ok((bytes, w, h)) => {
-                    let encoded = jpeg(&bytes, w, h)?;
-                    if weak {
-                        if ocr(&mut f, &bytes, w, h).is_err() {
-                            f.source.push_str(" (OCR unavailable)");
-                        }
-                        f.observe_visual(&encoded);
-                    }
-                    if pixels {
-                        f.jpeg = encoded;
-                    }
-                }
-                Err(e) if f.targets.is_empty() => return Err(e),
-                Err(_) => f.source.push_str(" (pixels withheld)"),
-            }
-            f.clocks.capture = elapsed(start);
-        }
-        ensure!(
-            same_window(&unsafe { foreground()? }, &win),
-            "Window changed during scan"
-        );
-        grid(&mut f);
-        annotate(&mut f);
-        f.index()?;
-        Ok(f)
+        Ok(search.hid)
     }
     fn tile_target(&self) -> Result<Frame> {
         tiling::target()
@@ -1171,6 +1301,46 @@ impl DesktopDriver for Native {
                 Some(collect_monitor),
                 LPARAM(&mut screens as *mut Vec<Display> as isize),
             );
+        }
+        // Mark the monitor holding Hover's floating widget so "on your screen" resolves on Windows.
+        if !screens.is_empty() {
+            struct WidgetFinder {
+                own_pid: u32,
+                center: Option<(f64, f64)>,
+            }
+            unsafe extern "system" fn find_widget(w: HWND, data: LPARAM) -> ::windows::core::BOOL {
+                let state = &mut *(data.0 as *mut WidgetFinder);
+                if pid(w) == state.own_pid && IsWindowVisible(w).as_bool() && !IsIconic(w).as_bool() {
+                    let style = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+                    if style & WS_EX_TOPMOST.0 != 0 {
+                        if let Some(r) = frame_rect(w).map(rect) {
+                            if r.valid() && r.w <= 800. && r.h <= 600. {
+                                state.center = Some(r.center());
+                                return ::windows::core::BOOL(0);
+                            }
+                        }
+                    }
+                }
+                ::windows::core::BOOL(1)
+            }
+            let mut finder = WidgetFinder {
+                own_pid: unsafe { GetCurrentProcessId() },
+                center: None,
+            };
+            unsafe {
+                let _ = EnumWindows(
+                    Some(find_widget),
+                    LPARAM(&mut finder as *mut WidgetFinder as isize),
+                );
+            }
+            if let Some(pt) = finder.center {
+                for screen in &mut screens {
+                    if screen.bounds.contains(pt) {
+                        screen.widget = true;
+                        break;
+                    }
+                }
+            }
         }
         if list_windows && !screens.is_empty() {
             let mut windows = Vec::<WindowInfo>::new();
@@ -1530,21 +1700,33 @@ impl DesktopDriver for Native {
         })
     }
     fn open_app(&self, app: &str) -> Result<()> {
-        let exe = windows_executable(app)?;
-        for name in rules::programs(&exe) {
-            if launch(name, None)? {
-                return Ok(());
+        if app.trim().eq_ignore_ascii_case("safari") {
+            let _ = windows_executable(app)?;
+        }
+        if let Ok(exe) = windows_executable(app) {
+            for name in rules::programs(&exe) {
+                if launch(name, None)? {
+                    return Ok(());
+                }
+            }
+            // Only a name Windows does not know gets this far. Many apps installed
+            // for one user are known only by their Start menu shortcut.
+            if let Some(link) = rules::shortcut(&start_menus(), &exe) {
+                if let Some(path_str) = link.to_str() {
+                    if launch(path_str, None)? {
+                        return Ok(());
+                    }
+                }
             }
         }
-        // Only a name Windows does not know gets this far. Many apps installed
-        // for one user are known only by their Start menu shortcut.
-        let link = rules::shortcut(&start_menus(), &exe);
-        let link = link.as_deref().and_then(std::path::Path::to_str);
-        ensure!(
-            link.map_or(Ok(false), |link| launch(link, None))?,
-            "Windows could not find that app. Open it yourself, then ask again."
-        );
-        Ok(())
+        if let Some((_, path)) = lookup_cached_start_menu_shortcut(app) {
+            if let Some(path_str) = path.to_str() {
+                if launch(path_str, None)? {
+                    return Ok(());
+                }
+            }
+        }
+        bail!("Windows could not find that app. Open it yourself, then ask again.");
     }
     fn system_command(&self, raw: &str) -> Result<Option<String>> {
         let Some(cmd) = parse_windows_system_command(raw) else {

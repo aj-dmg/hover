@@ -13,6 +13,8 @@ pub use macos::Native;
 #[cfg(windows)]
 pub(crate) use windows::region;
 #[cfg(windows)]
+pub(crate) use windows::start_menu_app_name as windows_start_menu_app_name;
+#[cfg(windows)]
 pub use windows::Native;
 #[cfg(target_os = "linux")]
 mod linux;

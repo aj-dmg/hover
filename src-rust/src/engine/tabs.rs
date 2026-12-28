@@ -819,6 +819,18 @@ pub enum WindowTarget {
     Ambiguous { message: String },
 }
 
+fn is_select_only_tab_action(action: &TabAction) -> bool {
+    matches!(
+        action,
+        TabAction::Next
+            | TabAction::Previous
+            | TabAction::First
+            | TabAction::Last
+            | TabAction::Number(_)
+            | TabAction::NamedSwitch(_)
+    )
+}
+
 /// Resolve the target browser window locally without ever sending non-front window
 /// titles to any model or guessing between multiple matching browser windows.
 pub fn resolve_browser_window(
@@ -830,10 +842,33 @@ pub fn resolve_browser_window(
     origin: Origin,
     redactor: &guard::Redactor,
 ) -> Result<WindowTarget> {
+    resolve_browser_window_for(
+        device,
+        browser,
+        display,
+        side_hint,
+        reference_display,
+        origin,
+        redactor,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_browser_window_for(
+    device: &dyn DesktopDriver,
+    browser: Option<&str>,
+    display: Option<displays::TargetDisplay>,
+    side_hint: Option<WindowSide>,
+    reference_display: Option<u32>,
+    origin: Origin,
+    redactor: &guard::Redactor,
+    select_only: bool,
+) -> Result<WindowTarget> {
     if browser.is_none() && display.is_none() && side_hint.is_none() {
         let frame = device.observe(false)?;
         ensure!(
-            !frame.restricted && !guard::private_frame(&frame),
+            !guard::private_frame(&frame) && (select_only || !frame.restricted),
             "Protected window excluded"
         );
         if !navigation::is_browser(&frame.window.app) {
@@ -864,7 +899,7 @@ pub fn resolve_browser_window(
                 && navigation::same_app(wanted, &frame.window.app)
             {
                 ensure!(
-                    !frame.restricted && !guard::private_frame(&frame),
+                    !guard::private_frame(&frame) && (select_only || !frame.restricted),
                     "Protected window excluded"
                 );
                 return Ok(WindowTarget::Bound {
@@ -1064,8 +1099,9 @@ impl Run<'_> {
         };
         let side_req = cmd.side_hint;
 
+        let select_only = is_select_only_tab_action(&cmd.action);
         let resolved = tokio::task::spawn_blocking(move || {
-            resolve_browser_window(
+            resolve_browser_window_for(
                 dev.as_ref(),
                 browser_req,
                 display_req,
@@ -1073,6 +1109,7 @@ impl Run<'_> {
                 reference_display,
                 origin,
                 &redactor,
+                select_only,
             )
         })
         .await??;
@@ -1128,15 +1165,48 @@ impl Run<'_> {
         }
 
         // Verify the active window is non-private, clean of prompt injection, and pinned.
+        // Non-destructive tab switching may leave a normal tab that happens to contain a
+        // visible password input, while always excluding Incognito/private/vault windows
+        // and clearing any captured pixels when restricted.
         let frame = match initial_frame {
-            Some(f) if !needs_activation => self.check_agent_frame(*f)?,
+            Some(mut f) if !needs_activation => {
+                if select_only && f.restricted {
+                    ensure!(
+                        !guard::private_window(&f.window) && !guard::private_frame(&f),
+                        "Protected window excluded"
+                    );
+                    self.check_instructions(&f, false)?;
+                    f.jpeg.clear();
+                    *f
+                } else {
+                    self.check_agent_frame(*f)?
+                }
+            }
             _ => {
-                self.agent_observation(false, Some((window.pid, window.id)))
-                    .await?
+                if select_only {
+                    self.ready().await?;
+                    let mut f = self.engine.observe(false).await?;
+                    ensure!(
+                        f.window.pid == window.pid && f.window.id == window.id,
+                        "Focus changed. I stopped before working in a different window."
+                    );
+                    ensure!(
+                        !guard::private_window(&f.window) && !guard::private_frame(&f),
+                        "Protected window excluded"
+                    );
+                    self.check_instructions(&f, false)?;
+                    if f.restricted {
+                        f.jpeg.clear();
+                    }
+                    f
+                } else {
+                    self.agent_observation(false, Some((window.pid, window.id)))
+                        .await?
+                }
             }
         };
         ensure!(
-            !frame.restricted && !guard::private_frame(&frame),
+            !guard::private_frame(&frame) && (select_only || !frame.restricted),
             "Protected window excluded"
         );
         ensure!(

@@ -175,3 +175,223 @@ pub(super) fn apply(win: &WindowInfo, side: &str, lock: &Interlock, ticket: u64)
         );
     }
 }
+
+unsafe fn monitor_work_areas() -> Vec<(u32, Rect, Rect)> {
+    unsafe extern "system" fn collect(
+        hmon: HMONITOR,
+        _: HDC,
+        _: *mut RECT,
+        data: LPARAM,
+    ) -> ::windows::core::BOOL {
+        let out = &mut *(data.0 as *mut Vec<(u32, Rect, Rect)>);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(
+            hmon,
+            (&mut info as *mut MONITORINFOEXW).cast::<MONITORINFO>(),
+        )
+        .as_bool()
+        {
+            let id = (out.len() + 1) as u32;
+            out.push((
+                id,
+                rect(info.monitorInfo.rcMonitor),
+                rect(info.monitorInfo.rcWork),
+            ));
+        }
+        ::windows::core::BOOL(1)
+    }
+    let mut out = Vec::new();
+    let _ = EnumDisplayMonitors(
+        None,
+        None,
+        Some(collect),
+        LPARAM(&mut out as *mut Vec<(u32, Rect, Rect)> as isize),
+    );
+    out
+}
+
+pub(super) fn restore_if_zoomed(w: HWND) -> Result<()> {
+    if !unsafe { IsZoomed(w) }.as_bool() {
+        return Ok(());
+    }
+    ensure!(
+        unsafe { ShowWindowAsync(w, SW_SHOWNOACTIVATE) }.as_bool(),
+        "Could not restore the maximized window."
+    );
+    let deadline = Instant::now() + Duration::from_millis(900);
+    loop {
+        thread::sleep(Duration::from_millis(30));
+        if !unsafe { IsZoomed(w) }.as_bool() {
+            return Ok(());
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "Restore was not confirmed. Window action stopped."
+        );
+    }
+}
+
+pub(super) fn move_hwnd_to_rect(w: HWND, target_visible: Rect) -> Result<Rect> {
+    let visible = unsafe { frame_rect(w) }
+        .map(rect)
+        .context("Could not read window bounds.")?;
+    let mut outer = RECT::default();
+    unsafe { GetWindowRect(w, &mut outer) }?;
+    let target_outer =
+        rules::tile_outer(target_visible, visible, rect(outer)).unwrap_or(target_visible);
+    unsafe {
+        SetWindowPos(
+            w,
+            None,
+            target_outer.x as i32,
+            target_outer.y as i32,
+            target_outer.w as i32,
+            target_outer.h as i32,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
+        )
+    }
+    .context("Windows refused to move this window")?;
+    let deadline = Instant::now() + Duration::from_millis(900);
+    let mut last = visible;
+    loop {
+        thread::sleep(Duration::from_millis(35));
+        let now = unsafe { frame_rect(w) }.map(rect).unwrap_or(last);
+        if rules::tile_matches(now, target_visible) || (now == last && now != visible) {
+            return Ok(now);
+        }
+        last = now;
+        if Instant::now() >= deadline {
+            return Ok(now);
+        }
+    }
+}
+
+pub(super) fn place_window_on_display(
+    win_hwnd: HWND,
+    expected_pid: u32,
+    display_id: u32,
+) -> Result<()> {
+    let _dpi = Dpi::physical()?;
+    unsafe {
+        ensure!(
+            IsWindowVisible(win_hwnd).as_bool() && pid(win_hwnd) == expected_pid,
+            "Target window is no longer visible."
+        );
+    }
+    let monitors = unsafe { monitor_work_areas() };
+    let target_work = monitors
+        .iter()
+        .find(|(id, _, _)| *id == display_id)
+        .map(|(_, _, work)| *work)
+        .context("Requested display is unavailable.")?;
+    let bounds_list: Vec<(u32, Rect)> = monitors.iter().map(|(id, b, _)| (*id, *b)).collect();
+    let visible = unsafe { frame_rect(win_hwnd) }
+        .map(rect)
+        .context("Could not read window bounds.")?;
+    if rules::display_for_rect(visible, &bounds_list) == Some(display_id) {
+        return Ok(());
+    }
+    restore_if_zoomed(win_hwnd)?;
+    let visible = unsafe { frame_rect(win_hwnd) }
+        .map(rect)
+        .context("Could not read window bounds.")?;
+    let target = rules::move_to_display_rect(target_work, visible)
+        .context("Could not fit this window on the requested display.")?;
+    let actual = move_hwnd_to_rect(win_hwnd, target)?;
+    ensure!(
+        rules::display_for_rect(actual, &bounds_list) == Some(display_id),
+        "Could not verify the window moved to the requested display."
+    );
+    Ok(())
+}
+
+pub(super) fn window_action(action: &str, display_id: Option<u32>) -> Result<String> {
+    let _dpi = Dpi::physical()?;
+    let win = current(None)?;
+    let w = hwnd(&win);
+    match action {
+        "maximize" => {
+            unsafe {
+                ensure!(
+                    ShowWindowAsync(w, SW_MAXIMIZE).as_bool(),
+                    "Windows could not maximize this window."
+                );
+            }
+            let confirmed = rules::poll(Duration::from_millis(900), Duration::from_millis(30), || {
+                unsafe { IsZoomed(w) }.as_bool().then_some(())
+            });
+            ensure!(
+                confirmed.is_some(),
+                "Windows did not confirm maximizing this window."
+            );
+            Ok(format!("Expanded {} to fill the screen.", win.app))
+        }
+        "minimize" => {
+            unsafe {
+                ensure!(
+                    ShowWindowAsync(w, SW_MINIMIZE).as_bool(),
+                    "Windows could not minimize this window."
+                );
+            }
+            let confirmed = rules::poll(Duration::from_millis(900), Duration::from_millis(30), || {
+                unsafe { IsIconic(w) }.as_bool().then_some(())
+            });
+            ensure!(
+                confirmed.is_some(),
+                "Windows did not confirm minimizing this window."
+            );
+            Ok(format!("Minimized {}.", win.app))
+        }
+        "center" => {
+            let (_, work) = work_area(w)?;
+            restore_if_zoomed(w)?;
+            let visible = unsafe { frame_rect(w) }
+                .map(rect)
+                .context("Could not read window bounds.")?;
+            let target =
+                rules::center_rect(work, visible).context("Could not center this window.")?;
+            let actual = move_hwnd_to_rect(w, target)?;
+            ensure!(
+                rules::tile_matches(actual, target),
+                "Windows did not confirm centering this window. Check its minimum size."
+            );
+            Ok(format!("Centered {}.", win.app))
+        }
+        "move_display" => {
+            let target_id = display_id.context("Specify which display to move this window to.")?;
+            let monitors = unsafe { monitor_work_areas() };
+            let target_work = monitors
+                .iter()
+                .find(|(id, _, _)| *id == target_id)
+                .map(|(_, _, work)| *work)
+                .context("Requested display is unavailable.")?;
+            let bounds_list: Vec<(u32, Rect)> =
+                monitors.iter().map(|(id, b, _)| (*id, *b)).collect();
+            restore_if_zoomed(w)?;
+            let visible = unsafe { frame_rect(w) }
+                .map(rect)
+                .context("Could not read window bounds.")?;
+            let target = rules::move_to_display_rect(target_work, visible)
+                .context("Could not fit this window on the requested display.")?;
+            let actual = move_hwnd_to_rect(w, target)?;
+            ensure!(
+                rules::display_for_rect(actual, &bounds_list) == Some(target_id),
+                "Windows did not confirm moving this window to the requested display."
+            );
+            Ok(format!("Moved {} to the requested display.", win.app))
+        }
+        "left" | "right" => {
+            let (_, work) = work_area(w)?;
+            let half = rules::tile_half(work, action).context("Choose the left or right half.")?;
+            restore_if_zoomed(w)?;
+            let actual = move_hwnd_to_rect(w, half)?;
+            ensure!(
+                rules::tile_matches(actual, half),
+                "Windows did not confirm tiling this window."
+            );
+            Ok(format!("Tiled {} to the {action} half.", win.app))
+        }
+        _ => bail!("Unknown window action"),
+    }
+}

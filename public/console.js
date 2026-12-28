@@ -198,7 +198,7 @@ export function consoleUI(ctx) {
     const parts = []
     if (extra.via) parts.push(routeNote(extra.via, extra.trace))
     if (text) parts.push(`<div class="answer-copy markdown-message">${renderMarkdown(plain(text))}</div>`)
-    const hint = extra.errorId ? desktopHint(text) : ''
+    const hint = extra.errorId ? desktopHint(text, current()?.supports?.platform) : ''
     if (hint) parts.push(`<div class="stop-help">${safe(hint)}</div>`)
     const check = extra.errorId && /\b(?:accessibility|input monitor(?:ing)?|screen (?:access|recording|capture)|connections|execution model|model timed out)\b/i.test(text)
     if (extra.fixes || check) parts.push(`<div class="button-row">${extra.fixes || ''}${check ? checkButton : ''}</div>`)

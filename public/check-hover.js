@@ -129,9 +129,11 @@ export function setupChecks({ current, send, panel, refresh, notify }) {
           ? 'Allow Accessibility for this copy of Hover.'
           : p.monitor
             ? 'Accessibility available · Input listener running'
-            : p.monitor_allowed
-              ? 'Accessibility available · Input listener offline. Quit and reopen Hover, or remove and re-add Hover in Input Monitoring.'
-              : 'Accessibility available · Allow Input Monitoring for Hover.',
+            : supports?.platform === 'windows'
+              ? 'Input listener offline. Fully quit and reopen Hover.'
+              : p.monitor_allowed
+                ? 'Accessibility available · Input listener offline. Quit and reopen Hover, or remove and re-add Hover in Input Monitoring.'
+                : 'Accessibility available · Allow Input Monitoring for Hover.',
       enabled,
     )
     if (!sample) delete checks.capture
@@ -143,7 +145,9 @@ export function setupChecks({ current, send, panel, refresh, notify }) {
             ? ' · Check Screen Recording.'
             : sample
               ? ' · Test a temporary blue window locally.'
-              : ' · Capture not tested.'
+              : supports?.platform === 'windows'
+                ? ' · Available on Windows.'
+                : ' · Capture not tested.'
           : ' · No window images.'),
     )
     button('capture').hidden = !sample

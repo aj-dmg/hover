@@ -229,9 +229,12 @@ pub(crate) fn installed_application(raw: &str) -> Option<String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        windows_application(raw)
+        let found = windows_application(raw)
             .filter(|_| cfg!(windows))
-            .map(str::to_owned)
+            .map(str::to_owned);
+        #[cfg(windows)]
+        let found = found.or_else(|| crate::platform::windows_start_menu_app_name(raw));
+        found
     }
 }
 
@@ -691,7 +694,18 @@ pub fn same_app(expected: &str, actual: &str) -> bool {
             _ => name.to_string(),
         }
     };
-    normalize(expected) == normalize(actual)
+    let a = normalize(expected);
+    let b = normalize(actual);
+    if a == b {
+        return true;
+    }
+    let squash = |s: &str| {
+        s.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+    };
+    let sa = squash(&a);
+    sa.len() >= 3 && sa == squash(&b)
 }
 
 /// Whether the request itself names `app`, in any spelling Hover knows.

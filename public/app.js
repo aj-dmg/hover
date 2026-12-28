@@ -398,7 +398,7 @@ function renderFeed() {
             !media && item.tab
               ? `<div class="feed-actions"><button type="button" class="soft feed-btn" data-open-tab="${safe(item.tab)}">Open ${safe(item.tab)}</button></div>`
               : ''
-          const hint = item.kind === 'error' ? desktopHint(item.text) : ''
+          const hint = item.kind === 'error' ? desktopHint(item.text, state?.supports?.platform) : ''
           const speaker = item.speech
             ? ` role="group" aria-label="${item.kind === 'user' ? 'Your voice' : 'Hover reply'}"`
             : ''
@@ -525,7 +525,9 @@ function renderAccess(errorText = '') {
         ? `<span class="access-ready">${icon('check-circle')} Ready</span>`
         : permissionButtons(prompt.steps) + (prompt.reveal ? revealButton : '')
     $('#model-hint').textContent = state.keychain_wait
-      ? 'Waiting for system credential store access. Check for a macOS Keychain prompt behind other windows.'
+      ? state.supports?.platform === 'macos'
+        ? 'Waiting for system credential store access. Check for a macOS Keychain prompt behind other windows.'
+        : 'Waiting for system credential store access.'
       : state.needs || ''
     return
   }
@@ -552,7 +554,9 @@ function renderAccess(errorText = '') {
   const hint = locked
     ? 'Screen reading is off. End the call to choose what to share.'
     : keychainWait
-      ? 'Waiting for system credential store access. Check for a macOS Keychain prompt behind other windows.'
+      ? state.supports?.platform === 'macos'
+        ? 'Waiting for system credential store access. Check for a macOS Keychain prompt behind other windows.'
+        : 'Waiting for system credential store access.'
       : needsModel ? state.needs : prompt.hint
   const quitBtn = '<button type="button" class="soft" data-action="quit">Quit Hover</button>'
   const buttons = locked
