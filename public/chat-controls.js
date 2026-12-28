@@ -9,6 +9,7 @@ const harnesses = {
     list: false,
     aliases: { opus: "Opus", sonnet: "Sonnet", haiku: "Haiku" },
   },
+  agy: { name: "Antigravity", cli: true, list: true },
   openai: { name: "OpenAI API", list: true },
   anthropic: { name: "Anthropic API", list: true },
   local: { name: "Local", list: true },

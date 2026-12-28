@@ -20,18 +20,19 @@ const protocols = {
   messages: 'Anthropic Messages',
   ollama: 'Ollama native',
 }
-const providerNames = { codex: 'ChatGPT', claude: 'Claude', gws: 'Google' }
+const providerNames = { codex: 'ChatGPT', claude: 'Claude', agy: 'Antigravity', gws: 'Google' }
 const descriptions = {
   gemini: 'Google AI credits · Shares a key with Decision 2 and Gemini Live.',
   carbon: 'Google AI credits · Shares a key with Decision 2 and Gemini Live.',
   codex: 'Uses your ChatGPT subscription through Codex CLI.',
   claude: 'Uses your selected account through Claude Code.',
+  agy: 'Uses your Google Antigravity subscription through agy CLI.',
   openai: 'Uses the Responses API with storage disabled.',
   anthropic: 'Uses the Messages API with your Anthropic key.',
   local: 'Use Ollama, LM Studio, a CLI proxy or another OpenAI-style server on this computer. Add a key in API keys if the server asks for one.',
   compatible: 'This HTTPS endpoint receives your requests. Its key is tied to the saved API base.',
 }
-const accounts = ['codex', 'claude']
+const accounts = ['codex', 'claude', 'agy']
 const statusLabels = {
   signed_out: 'Sign in to connect',
   subscription: 'Signed in',
@@ -54,6 +55,9 @@ function endpoint(name) {
 }
 // Distinct local linework lets people recognize their account without loading a remote image.
 function emblem(name) {
+  if (name === 'agy') {
+    return `<svg aria-hidden="true" class="account-symbol" viewBox="-19 -19 38 38" color="#8ab4f8" fill="currentColor"><path d="M0 -15C1.6 -5.4 5.4 -1.6 15 0C5.4 1.6 1.6 5.4 0 15C-1.6 5.4 -5.4 1.6 -15 0C-5.4 -1.6 -1.6 -5.4 0 -15Z"/></svg>`
+  }
   const petal = name === 'codex'
   const ink = petal ? '#a4dfce' : '#f3b594'
   const amount = petal ? 8 : 16
@@ -64,11 +68,13 @@ function emblem(name) {
 }
 function account(name) {
   const title = providerNames[name]
+  const multiProfile = name !== 'agy'
+  const subtitle = name === 'codex' ? 'Codex CLI' : name === 'agy' ? 'Google CLI' : 'CLI'
   return `<div class="account" data-account="${name}">
-    <div class="account-name">${emblem(name)}<strong>${title} <span>${name === 'codex' ? 'Codex CLI' : 'CLI'}</span></strong><small id="${name}-auth" role="status">Checking local sign-in</small></div>
+    <div class="account-name">${emblem(name)}<strong>${title} <span>${subtitle}</span></strong><small id="${name}-auth" role="status">Checking local sign-in</small></div>
     <div class="account-controls">
-      ${select(name + '_profile', { '': 'CLI default' }, title + ' account')}
-      <button class="icon-button" data-add-account="${name}" title="Add ${title} account" aria-label="Add ${title} account" type="button">${icon('plus')}</button>
+      ${multiProfile ? select(name + '_profile', { '': 'CLI default' }, title + ' account') : ''}
+      ${multiProfile ? `<button class="icon-button" data-add-account="${name}" title="Add ${title} account" aria-label="Add ${title} account" type="button">${icon('plus')}</button>` : ''}
       <button class="soft" type="button" data-login="${name}">Sign in with ${title} ${icon('arrow-square-out')}</button>
       <button class="soft" type="button" data-guide="${name}" hidden>Install CLI ${icon('arrow-square-out')}</button>
       <button class="soft" type="button" data-use="${name}" hidden>Use ${title}</button>
@@ -103,7 +109,7 @@ export const providerForm = () => `<div class="group planner-settings">
     ${model('codex', 'CLI default')}
     <p class="hint" id="speed-hint" hidden>Fast and Ultrafast use more of your ChatGPT allowance. Availability depends on the signed-in account.</p>
   </div>
-  ${['claude', 'openai', 'anthropic'].map((name) => `<div class="model-config" data-config="${name}" hidden>${model(name, accounts.includes(name) ? 'CLI default' : 'Enter model ID')}</div>`).join('')}
+  ${['claude', 'agy', 'openai', 'anthropic'].map((name) => `<div class="model-config" data-config="${name}" hidden>${model(name, accounts.includes(name) ? 'CLI default' : 'Enter model ID')}</div>`).join('')}
   <button type="button" data-action="models" class="quiet" hidden>${icon('list')} List models</button>
   </div>
   <div id="model-list" hidden><label>Available models${select('discovered-models', {}, 'Available models')}</label></div>
@@ -152,12 +158,15 @@ export function providerPanel({ current, send, notify, values, changed, probe, p
       const token = name === 'claude' && $('#claude_use_token').checked
       const box = $('[data-account="' + name + '"]')
       const value = $('#' + name + '_profile')
-      const known = new Set(['', ...(health?.profiles?.[name] || []), value.value])
-      const old = value.value
-      value.innerHTML = [...known].map((p) => option(p, p || 'CLI default')).join('')
-      value.value = old
-      value.disabled = token
-      box.querySelector('[data-add-account]').disabled = token
+      if (value) {
+        const known = new Set(['', ...(health?.profiles?.[name] || []), value.value])
+        const old = value.value
+        value.innerHTML = [...known].map((p) => option(p, p || 'CLI default')).join('')
+        value.value = old
+        value.disabled = token
+      }
+      const addBtn = box.querySelector('[data-add-account]')
+      if (addBtn) addBtn.disabled = token
       box.dataset.ready = ready ? 'true' : 'false'
       $('#' + name + '-auth').textContent = [
         state ? statusLabels[state] || 'Check sign-in' : 'Checking local sign-in',
@@ -237,7 +246,7 @@ export function providerPanel({ current, send, notify, values, changed, probe, p
     $('#codex_model').closest('label').hidden = fast
     $('#speed-hint').hidden = !fast
     $('[data-action="models"]').hidden =
-      fast || !['local', 'compatible', 'openai', 'anthropic', 'codex'].includes(chosen)
+      fast || !['local', 'compatible', 'openai', 'anthropic', 'codex', 'agy'].includes(chosen)
     for (const name of ['local', 'compatible'])
       $('#' + name + '_json').closest('label').hidden = $('#' + name + '_protocol').value === 'messages'
     if (invalidate) {

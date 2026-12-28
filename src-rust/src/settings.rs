@@ -152,6 +152,7 @@ pub async fn request(req: RequestBuilder, provider: &str) -> Result<Value> {
 pub enum Vessel {
     Codex,
     Claude,
+    Agy,
     Anthropic,
     #[default]
     Gemini,
@@ -339,6 +340,7 @@ pub struct Prefs {
     pub codex_model: String,
     pub codex_preset: CodexPreset,
     pub claude_model: String,
+    pub agy_model: String,
     pub openai_model: String,
     pub anthropic_model: String,
     pub local_protocol: Protocol,
@@ -390,6 +392,7 @@ impl Default for Prefs {
             codex_model: String::new(),
             codex_preset: CodexPreset::Standard,
             claude_model: String::new(),
+            agy_model: String::new(),
             openai_model: "gpt-4.1-mini".into(),
             anthropic_model: "claude-sonnet-4-6".into(),
             local_protocol: Protocol::Chat,
@@ -429,6 +432,7 @@ impl Prefs {
             Vessel::Gemini => return "Gemini 4 Neon · Google API".into(),
             Vessel::Carbon => return "Gemini 4 Carbon · Google API".into(),
             Vessel::Claude => ("Claude CLI", &self.claude_model),
+            Vessel::Agy => ("Antigravity CLI", &self.agy_model),
             Vessel::Codex => {
                 if let Some((model, tier)) = self.codex_preset.model_and_tier() {
                     return format!("{model} · {tier} · Codex CLI");
@@ -456,6 +460,7 @@ impl Prefs {
                 &mut self.codex_model
             }
             Vessel::Claude => &mut self.claude_model,
+            Vessel::Agy => &mut self.agy_model,
             Vessel::Openai => &mut self.openai_model,
             Vessel::Anthropic => &mut self.anthropic_model,
             Vessel::Local => &mut self.local_model,
@@ -495,7 +500,7 @@ impl Prefs {
             valid_profile(&self.claude_profile) && valid_profile(&self.codex_profile),
             "Profile names need lowercase letters, numbers, underscores or hyphens"
         );
-        for name in [&self.codex_model, &self.claude_model] {
+        for name in [&self.codex_model, &self.claude_model, &self.agy_model] {
             ensure!(
                 name.is_empty() || valid_model(name),
                 "Enter a valid subscription model ID"

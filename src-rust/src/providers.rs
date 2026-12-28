@@ -129,6 +129,7 @@ pub fn executable(name: &str) -> Option<PathBuf> {
             "AppData/Local/Microsoft/WinGet/Links",
             ".npm-global/bin",
             "AppData/Local/Programs/Claude",
+            "AppData/Local/agy/bin",
             "AppData/Roaming/npm",
         ] {
             dirs.push(home.join(rel))
@@ -205,7 +206,7 @@ fn only_plain_proxy_addresses_reach_the_model_clis() {
 
 pub fn cli(name: &str) -> Result<Command> {
     ensure!(
-        matches!(name, "codex" | "claude" | "gws" | "gws-mail"),
+        matches!(name, "codex" | "claude" | "agy" | "gws" | "gws-mail"),
         "Unknown integration"
     );
     let path =
@@ -247,7 +248,7 @@ pub fn cli(name: &str) -> Result<Command> {
             command.env(n, v);
         }
     }
-    if matches!(name, "codex" | "claude") {
+    if matches!(name, "codex" | "claude" | "agy") {
         for var in [
             "HTTP_PROXY",
             "HTTPS_PROXY",
@@ -501,6 +502,27 @@ fn stream_error(out: &str) -> Option<String> {
         .find(|m| m["type"] == "result" && m["is_error"] == true)
         .map(|m| format!("{} {}", m["result"], m["errors"]))
 }
+/// Extract the final response text from `agy --output-format json --print`.
+fn parse_agy_print_response(out: &str) -> Result<String> {
+    let parsed = out
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+        .find(|v| v.get("response").is_some() || v.get("status").is_some())
+        .or_else(|| serde_json::from_str::<Value>(out.trim()).ok());
+    if let Some(v) = parsed {
+        if let Some(status) = v["status"].as_str() {
+            ensure!(
+                status.eq_ignore_ascii_case("SUCCESS"),
+                "Antigravity CLI request failed ({status}). Check your sign-in and quota."
+            );
+        }
+        if let Some(text) = v["response"].as_str() {
+            return Ok(text.trim().to_owned());
+        }
+    }
+    bail!("No Antigravity response")
+}
 /// Turn a failed CLI run into one of a few fixed explanations. The CLI's own
 /// text can repeat a private prompt, so it is matched here and never shown.
 fn cli_failure(out: &[u8], err: &[u8]) -> &'static str {
@@ -651,6 +673,26 @@ async fn subscription(
             c.arg("--image=context.jpg");
         }
         c.arg("-");
+    } else if name == "agy" {
+        c.args([
+            "--output-format",
+            "json",
+            "--disable-slash-commands",
+            "--sandbox",
+        ]);
+        if !p.agy_model.is_empty() {
+            c.args(["--model", &p.agy_model]);
+        }
+        c.arg(format!("--print={prompt}"));
+        let out = match model_pipe(c, "", secs).await {
+            Ok(out) => out,
+            Err(err) => {
+                accounts::clear_auth_cache();
+                account.authorize(k).await?;
+                return Err(err);
+            }
+        };
+        return parse_agy_print_response(&out);
     } else {
         c.args([
             "-p",
@@ -723,7 +765,7 @@ pub async fn generate(
 pub(crate) fn step_timeout(p: &Prefs) -> Duration {
     Duration::from_secs(match p.vessel {
         Vessel::Local => 100,
-        Vessel::Codex | Vessel::Claude => 75,
+        Vessel::Codex | Vessel::Claude | Vessel::Agy => 75,
         _ => 35,
     })
 }
@@ -790,7 +832,7 @@ pub(crate) async fn check_vision(http: &Client, k: &Keys, p: &Prefs) -> Result<b
                 .sample_image(http, prompt, &jpeg)
                 .await?
         }
-        Vessel::Gemini | Vessel::Carbon | Vessel::Claude | Vessel::Codex => {
+        Vessel::Gemini | Vessel::Carbon | Vessel::Claude | Vessel::Codex | Vessel::Agy => {
             executor_reply(http, k, p, prompt, Some(&jpeg), false, None).await?
         }
     };
@@ -811,6 +853,7 @@ async fn executor_reply(
     let output = match p.vessel {
         Vessel::Codex => subscription("codex", k, p, text, image, secs).await?,
         Vessel::Claude => subscription("claude", k, p, text, image, secs).await?,
+        Vessel::Agy => subscription("agy", k, p, text, image, secs).await?,
         Vessel::Gemini | Vessel::Carbon => {
             let model = if p.vessel == Vessel::Carbon {
                 "gemini-4-carbon"

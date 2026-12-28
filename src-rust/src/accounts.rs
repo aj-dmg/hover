@@ -97,6 +97,21 @@ impl Status {
         }
     }
     fn from_cli(name: &str, success: bool, out: &[u8], err: &[u8], token: bool) -> Self {
+        if name == "agy" {
+            let raw = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(out),
+                String::from_utf8_lossy(err)
+            )
+            .to_ascii_lowercase();
+            return Self::new(if success && raw.contains("signed in") {
+                State::Subscription
+            } else if raw.contains("not signed in") || raw.contains("signed out") || !success {
+                State::SignedOut
+            } else {
+                State::Unavailable
+            });
+        }
         if name == "codex" {
             let raw = format!(
                 "{}\n{}",
@@ -160,7 +175,7 @@ impl Account {
         let profile = match name {
             "codex" => p.codex_profile.as_str(),
             "claude" if !p.claude_use_token => p.claude_profile.as_str(),
-            "claude" | "gws" => "",
+            "claude" | "agy" | "gws" => "",
             _ => bail!("Choose a sign-in provider"),
         };
         ensure!(valid_profile(profile), "Invalid account profile");
@@ -257,6 +272,7 @@ impl Account {
         match self.name.as_str() {
             "codex" => c.args(["login", "status"]),
             "claude" => c.args(["auth", "status", "--json"]),
+            "agy" => c.args(["login", "--status"]),
             _ => c.args(["auth", "status"]),
         };
         let (success, out, err) = output(c, "", 8, 65536).await?;
@@ -352,6 +368,29 @@ impl Account {
             .and_then(|m| Some((m.modified().ok()?, m.len())))
     }
     pub async fn models(&self, k: &Keys) -> Result<Vec<String>> {
+        if self.name == "agy" {
+            let work = tempfile::tempdir()?;
+            let mut cmd = self.command(k)?;
+            cmd.current_dir(work.path())
+                .stdin(Stdio::null())
+                .stderr(Stdio::piped())
+                .arg("models");
+            let (success, out, _) = output(cmd, "", 15, 262_144).await?;
+            ensure!(success, "Sign in with Antigravity before listing models");
+            let text = String::from_utf8_lossy(&out);
+            let models: Vec<_> = text
+                .lines()
+                .filter_map(|line| line.split_once('\t').map(|(id, _)| id.trim()))
+                .filter(|id| valid_model(id) && !k.redactor.secret(id))
+                .take(150)
+                .map(str::to_owned)
+                .collect();
+            ensure!(
+                !models.is_empty(),
+                "No models returned. Choose the CLI default."
+            );
+            return Ok(models);
+        }
         ensure!(
             self.name == "codex",
             "Use the CLI default or enter a Claude model alias"
@@ -500,7 +539,7 @@ fn sign_in_link(name: &str, raw: &str) -> Option<String> {
                 | "claude.com"
                 | "auth.claude.com"
         ),
-        "gws" => host == "accounts.google.com",
+        "gws" | "agy" => host == "accounts.google.com",
         _ => false,
     };
     valid.then(|| u.to_string())
@@ -540,6 +579,7 @@ pub fn setup_guide(name: &str) -> Result<()> {
     browser(match name {
         "codex" => "https://developers.openai.com/codex/cli/",
         "claude" => "https://code.claude.com/docs/en/quickstart",
+        "agy" => "https://antigravity.google/docs/install/?tab=cli",
         "local" => "https://ollama.com/download",
         _ => bail!("Unknown setup guide"),
     })
@@ -639,7 +679,7 @@ impl LoginManager {
         let flow = async {
             match account.name.as_str() {
                 "codex" => lease.codex(cmd, browser).await?,
-                "claude" | "gws" => lease.external(cmd, &account.name).await?,
+                "claude" | "agy" | "gws" => lease.external(cmd, &account.name).await?,
                 _ => bail!("Unknown subscription"),
             }
             ensure!(
@@ -718,6 +758,8 @@ impl Lease<'_> {
     async fn external(&mut self, mut cmd: Command, name: &str) -> Result<()> {
         if name == "claude" {
             cmd.args(["auth", "login", "--claudeai"]);
+        } else if name == "agy" {
+            cmd.arg("login").stdin(Stdio::null());
         } else {
             cmd.args([
                 "auth",

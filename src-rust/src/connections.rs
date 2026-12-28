@@ -45,6 +45,9 @@ pub(crate) fn needs(p: &Prefs, k: &Keys) -> String {
         Vessel::Claude if missing("claude") => {
             "Install Claude Code, or choose another model in Connections".into()
         }
+        Vessel::Agy if missing("agy") => {
+            "Install the Antigravity command line tool, or choose another model in Connections".into()
+        }
         // Another gateway may not ask for a key. These routers always do.
         Vessel::Compatible => {
             match settings::api_base(&p.compatible_url, false, p.compatible_protocol) {
@@ -363,8 +366,9 @@ impl Connections {
                 }
                 let codex = Account::from_prefs("codex", &p)?;
                 let claude = Account::from_prefs("claude", &p)?;
+                let agy = Account::from_prefs("agy", &p)?;
                 let gws = Account::from_prefs("gws", &active)?;
-                let mut result = json!({"profiles":{"codex":codex.profiles(),"claude":claude.profiles()},
+                let mut result = json!({"profiles":{"codex":codex.profiles(),"claude":claude.profiles(),"agy":[]},
                     "gws":providers::executable("gws").is_some(),
                     "drafts":providers::executable("gws-mail").is_some(),
                     "login":login_state});
@@ -372,11 +376,11 @@ impl Connections {
                     result["offline"] = json!(true);
                     return Ok(result);
                 }
-                let (cx, cl, workspace) =
-                    tokio::join!(codex.status(&k), claude.status(&k), async {
+                let (cx, cl, ag, workspace) =
+                    tokio::join!(codex.status(&k), claude.status(&k), agy.status(&k), async {
                         active.workspace && gws.status(&k).await.signed_in()
                     });
-                result["accounts"] = json!({"codex":cx,"claude":cl});
+                result["accounts"] = json!({"codex":cx,"claude":cl,"agy":ag});
                 result["workspace_signed_in"] = json!(workspace);
                 if !login_active {
                     if let Ok(mut cache) = self.status_cache.lock() {
@@ -412,6 +416,8 @@ impl Connections {
                     next.vessel = if name == "codex" {
                         next.codex_profile = p.codex_profile;
                         Vessel::Codex
+                    } else if name == "agy" {
+                        Vessel::Agy
                     } else {
                         next.claude_profile = p.claude_profile;
                         next.claude_use_token = false;
@@ -475,11 +481,11 @@ impl Connections {
                         return Ok(json!({"status":"local_key_untested"}));
                     }
                 }
-                if matches!(p.vessel, Vessel::Codex | Vessel::Claude) {
-                    let cli_name = if p.vessel == Vessel::Codex {
-                        "codex"
-                    } else {
-                        "claude"
+                if matches!(p.vessel, Vessel::Codex | Vessel::Claude | Vessel::Agy) {
+                    let cli_name = match p.vessel {
+                        Vessel::Codex => "codex",
+                        Vessel::Agy => "agy",
+                        _ => "claude",
                     };
                     if let Ok(account) = Account::from_prefs(cli_name, &p) {
                         let auth = account.status(&k).await;
@@ -563,6 +569,7 @@ impl Connections {
                                 list
                             }
                         }
+                        Vessel::Agy => Account::from_prefs("agy", &p)?.models(&k).await?,
                         Vessel::Local | Vessel::Compatible | Vessel::Openai | Vessel::Anthropic => {
                             Target::new(&p, &k)?.models(&rt.http, &k).await?
                         }

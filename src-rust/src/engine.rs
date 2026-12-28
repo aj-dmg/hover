@@ -2152,6 +2152,7 @@ impl Runtime {
                 Vessel::Openai => "OpenAI",
                 Vessel::Anthropic => "Anthropic",
                 Vessel::Claude => "Claude CLI",
+                Vessel::Agy => "Antigravity CLI",
                 Vessel::Codex => "Codex CLI",
                 Vessel::Local => "local model",
                 Vessel::Compatible => "configured API",

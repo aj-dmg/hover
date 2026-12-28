@@ -19,6 +19,7 @@ export const providers = {
   carbon: 'Gemini 4 Carbon · API',
   codex: 'Codex · ChatGPT',
   claude: 'Claude · Subscription',
+  agy: 'Antigravity · Google',
   anthropic: 'Anthropic API',
   openai: 'OpenAI API',
   local: 'Local model',
