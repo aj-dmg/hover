@@ -130,6 +130,8 @@ pub fn executable(name: &str) -> Option<PathBuf> {
             ".npm-global/bin",
             "AppData/Local/Programs/Claude",
             "AppData/Local/agy/bin",
+            // The Grok Build (Cursor Agent) installer puts its launchers here.
+            "AppData/Local/cursor-agent",
             "AppData/Roaming/npm",
         ] {
             dirs.push(home.join(rel))
@@ -152,7 +154,7 @@ pub fn executable(name: &str) -> Option<PathBuf> {
     if let Some(home) = dirs::home_dir() {
         dirs.extend(tool_dirs(&home));
     }
-    let found = find_tool(name, dirs);
+    let found = find_tool(binary_name(name), dirs);
     if let Ok(mut cache) = EXEC_CACHE.write() {
         cache.insert(key, (found.clone(), Instant::now()));
     }
@@ -203,15 +205,94 @@ fn only_plain_proxy_addresses_reach_the_model_clis() {
     }
     assert!(!proxy_setting("NO_PROXY", "name:password@proxy"));
 }
+/// The file name an integration's command line tool installs as. Grok Build
+/// is Cursor's agent CLI, which keeps the `cursor-agent` launcher name.
+fn binary_name(name: &str) -> &str {
+    match name {
+        "grok" => "cursor-agent",
+        other => other,
+    }
+}
+/// The Windows `cursor-agent.cmd` launcher only starts PowerShell, which then
+/// runs the newest bundled `node.exe index.js`. Run that pair directly so a
+/// prompt never passes through cmd.exe or PowerShell argument parsing.
+fn cursor_agent_entry(launcher: &Path) -> Option<(PathBuf, PathBuf)> {
+    let versions = launcher.parent()?.join("versions");
+    let mut found: Vec<(Vec<u32>, String, PathBuf)> = std::fs::read_dir(versions)
+        .ok()?
+        .flatten()
+        .take(64)
+        .filter_map(|item| {
+            let name = item.file_name().to_str()?.to_owned();
+            let (date, rest) = name.split_once('-')?;
+            let number: Vec<u32> = date
+                .split('.')
+                .map(|n| n.parse().ok())
+                .collect::<Option<_>>()?;
+            (number.len() == 3
+                && !rest.is_empty()
+                && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && item.file_type().is_ok_and(|t| t.is_dir()))
+            .then(|| (number, rest.to_owned(), item.path()))
+        })
+        .collect();
+    // Newest release first.
+    found.sort_by(|a, b| b.cmp(a));
+    found.into_iter().find_map(|(_, _, dir)| {
+        let (node, entry) = (dir.join("node.exe"), dir.join("index.js"));
+        (node.is_file() && entry.is_file() && !node.is_symlink() && !entry.is_symlink())
+            .then_some((node, entry))
+    })
+}
+#[test]
+fn grok_build_runs_the_newest_bundled_node() {
+    let root = tempfile::tempdir().unwrap();
+    let launcher = root.path().join("cursor-agent.cmd");
+    std::fs::write(&launcher, "@echo off").unwrap();
+    assert!(cursor_agent_entry(&launcher).is_none());
+    for (version, complete) in [
+        ("2026.9.30-aaaa111", true),
+        ("2026.12.23-045d656", true),
+        ("2026.12.24-bbbb222", false),
+        ("extract-2ec4caa0", true),
+    ] {
+        let dir = root.path().join("versions").join(version);
+        std::fs::create_dir_all(&dir).unwrap();
+        if complete {
+            std::fs::write(dir.join("node.exe"), "").unwrap();
+            std::fs::write(dir.join("index.js"), "").unwrap();
+        }
+    }
+    let (node, entry) = cursor_agent_entry(&launcher).unwrap();
+    assert!(node.ends_with("versions/2026.12.23-045d656/node.exe"));
+    assert!(entry.ends_with("versions/2026.12.23-045d656/index.js"));
+    assert_eq!(binary_name("grok"), "cursor-agent");
+    assert_eq!(binary_name("codex"), "codex");
+}
 
 pub fn cli(name: &str) -> Result<Command> {
     ensure!(
-        matches!(name, "codex" | "claude" | "agy" | "gws" | "gws-mail"),
+        matches!(
+            name,
+            "codex" | "claude" | "agy" | "grok" | "gws" | "gws-mail"
+        ),
         "Unknown integration"
     );
     let path =
         executable(name).with_context(|| format!("Install {name} to use this connection"))?;
-    let mut command = Command::new(&path);
+    let entry = if cfg!(windows) && name == "grok" {
+        cursor_agent_entry(&path)
+    } else {
+        None
+    };
+    let mut command = match entry {
+        Some((node, entry)) => {
+            let mut c = Command::new(node);
+            c.arg(entry);
+            c
+        }
+        None => Command::new(&path),
+    };
     command.kill_on_drop(true).env_clear();
     #[cfg(windows)]
     command.creation_flags(0x08000000);
@@ -248,7 +329,7 @@ pub fn cli(name: &str) -> Result<Command> {
             command.env(n, v);
         }
     }
-    if matches!(name, "codex" | "claude" | "agy") {
+    if matches!(name, "codex" | "claude" | "agy" | "grok") {
         for var in [
             "HTTP_PROXY",
             "HTTPS_PROXY",
@@ -271,6 +352,17 @@ pub fn cli(name: &str) -> Result<Command> {
                 command.env(var, v);
             }
         }
+    }
+    // The official launcher sets this cache to cut Node start-up time. The
+    // CLI's API key variables are never forwarded: only the CLI's own sign-in.
+    if name == "grok" {
+        if let Some(dir) = std::env::var_os("LOCALAPPDATA").filter(|s| Path::new(s).is_absolute()) {
+            command.env(
+                "NODE_COMPILE_CACHE",
+                Path::new(&dir).join("cursor-compile-cache"),
+            );
+        }
+        command.env("CURSOR_INVOKED_AS", "cursor-agent");
     }
     let mut paths = vec![path.parent().unwrap().to_owned()];
     if !cfg!(windows) {
@@ -523,6 +615,42 @@ fn parse_agy_print_response(out: &str) -> Result<String> {
     }
     bail!("No Antigravity response")
 }
+/// Extract the final answer from `cursor-agent --print --output-format json`,
+/// which prints one `{"type":"result","is_error":false,"result":"..."}` line.
+fn parse_grok_print_response(out: &str) -> Result<String> {
+    let parsed = out
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+        .find(|v| v["type"] == "result")
+        .context("No Grok Build response")?;
+    ensure!(
+        parsed["is_error"] != true && parsed["subtype"].as_str().is_none_or(|s| s == "success"),
+        "{}",
+        cli_failure(parsed["result"].to_string().as_bytes(), b"")
+    );
+    parsed["result"]
+        .as_str()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .context("No Grok Build response")
+}
+#[test]
+fn grok_build_print_output_yields_only_the_answer() {
+    let ok = r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":4919,"duration_api_ms":4919,"result":"READY","session_id":"55899843-f353-4206-8dc4-0961ef5be0cf","request_id":"7246f3ce","usage":{"inputTokens":16074,"outputTokens":205}}"#;
+    assert_eq!(parse_grok_print_response(ok).unwrap(), "READY");
+    assert_eq!(
+        parse_grok_print_response(&format!("warming up\n{ok}\n")).unwrap(),
+        "READY"
+    );
+    let failed = r#"{"type":"result","subtype":"error","is_error":true,"result":"You hit your usage limit"}"#;
+    assert!(parse_grok_print_response(failed)
+        .unwrap_err()
+        .to_string()
+        .contains("usage limit"));
+    assert!(parse_grok_print_response("").is_err());
+    assert!(parse_grok_print_response(r#"{"type":"result","result":""}"#).is_err());
+}
 /// Turn a failed CLI run into one of a few fixed explanations. The CLI's own
 /// text can repeat a private prompt, so it is matched here and never shown.
 fn cli_failure(out: &[u8], err: &[u8]) -> &'static str {
@@ -693,6 +821,34 @@ async fn subscription(
             }
         };
         return parse_agy_print_response(&out);
+    } else if name == "grok" {
+        // Ask mode is read-only: no edits and no shell. The prompt goes in on
+        // stdin, so it never shows in the process list. `--trust` only covers
+        // the empty temporary folder this runs in.
+        c.args([
+            "--print",
+            "--output-format",
+            "json",
+            "--mode",
+            "ask",
+            "--trust",
+        ]);
+        // The CLI's sandbox exists only on macOS and Linux.
+        if !cfg!(windows) {
+            c.args(["--sandbox", "enabled"]);
+        }
+        if !p.grok_model.is_empty() {
+            c.args(["--model", &p.grok_model]);
+        }
+        let out = match model_pipe(c, prompt, secs).await {
+            Ok(out) => out,
+            Err(err) => {
+                accounts::clear_auth_cache();
+                account.authorize(k).await?;
+                return Err(err);
+            }
+        };
+        return parse_grok_print_response(&out);
     } else {
         c.args([
             "-p",
@@ -765,7 +921,7 @@ pub async fn generate(
 pub(crate) fn step_timeout(p: &Prefs) -> Duration {
     Duration::from_secs(match p.vessel {
         Vessel::Local => 100,
-        Vessel::Codex | Vessel::Claude | Vessel::Agy => 75,
+        Vessel::Codex | Vessel::Claude | Vessel::Agy | Vessel::Grok => 75,
         _ => 35,
     })
 }
@@ -832,9 +988,12 @@ pub(crate) async fn check_vision(http: &Client, k: &Keys, p: &Prefs) -> Result<b
                 .sample_image(http, prompt, &jpeg)
                 .await?
         }
-        Vessel::Gemini | Vessel::Carbon | Vessel::Claude | Vessel::Codex | Vessel::Agy => {
-            executor_reply(http, k, p, prompt, Some(&jpeg), false, None).await?
-        }
+        Vessel::Gemini
+        | Vessel::Carbon
+        | Vessel::Claude
+        | Vessel::Codex
+        | Vessel::Agy
+        | Vessel::Grok => executor_reply(http, k, p, prompt, Some(&jpeg), false, None).await?,
     };
     Ok(answer.to_ascii_lowercase().split_whitespace().eq(expected))
 }
@@ -854,6 +1013,7 @@ async fn executor_reply(
         Vessel::Codex => subscription("codex", k, p, text, image, secs).await?,
         Vessel::Claude => subscription("claude", k, p, text, image, secs).await?,
         Vessel::Agy => subscription("agy", k, p, text, image, secs).await?,
+        Vessel::Grok => subscription("grok", k, p, text, image, secs).await?,
         Vessel::Gemini | Vessel::Carbon => {
             let model = if p.vessel == Vessel::Carbon {
                 "gemini-4-carbon"

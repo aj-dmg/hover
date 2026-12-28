@@ -233,7 +233,10 @@ fn source_list(goal: &str) -> bool {
 // A voice tool call has 85 seconds in total, so there is room to wait for them.
 fn summary_time(vessel: crate::settings::Vessel, x: bool, voice: bool) -> Duration {
     use crate::settings::Vessel;
-    let starts_a_tool = matches!(vessel, Vessel::Codex | Vessel::Claude | Vessel::Agy);
+    let starts_a_tool = matches!(
+        vessel,
+        Vessel::Codex | Vessel::Claude | Vessel::Agy | Vessel::Grok
+    );
     Duration::from_secs(match (x, voice, starts_a_tool) {
         (_, true, true) => 20,
         (true, _, false) => 7,

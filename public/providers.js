@@ -20,19 +20,20 @@ const protocols = {
   messages: 'Anthropic Messages',
   ollama: 'Ollama native',
 }
-const providerNames = { codex: 'ChatGPT', claude: 'Claude', agy: 'Antigravity', gws: 'Google' }
+const providerNames = { codex: 'ChatGPT', claude: 'Claude', agy: 'Antigravity', grok: 'Grok Build', gws: 'Google' }
 const descriptions = {
   gemini: 'Google AI credits · Shares a key with Decision 2 and Gemini Live.',
   carbon: 'Google AI credits · Shares a key with Decision 2 and Gemini Live.',
   codex: 'Uses your ChatGPT subscription through Codex CLI.',
   claude: 'Uses your selected account through Claude Code.',
   agy: 'Uses your Google Antigravity subscription through agy CLI.',
+  grok: 'Uses your Cursor subscription through the Grok Build agent CLI in read-only ask mode.',
   openai: 'Uses the Responses API with storage disabled.',
   anthropic: 'Uses the Messages API with your Anthropic key.',
   local: 'Use Ollama, LM Studio, a CLI proxy or another OpenAI-style server on this computer. Add a key in API keys if the server asks for one.',
   compatible: 'This HTTPS endpoint receives your requests. Its key is tied to the saved API base.',
 }
-const accounts = ['codex', 'claude', 'agy']
+const accounts = ['codex', 'claude', 'agy', 'grok']
 const statusLabels = {
   signed_out: 'Sign in to connect',
   subscription: 'Signed in',
@@ -58,6 +59,9 @@ function emblem(name) {
   if (name === 'agy') {
     return `<svg aria-hidden="true" class="account-symbol" viewBox="-19 -19 38 38" color="#8ab4f8" fill="currentColor"><path d="M0 -15C1.6 -5.4 5.4 -1.6 15 0C5.4 1.6 1.6 5.4 0 15C-1.6 5.4 -5.4 1.6 -15 0C-5.4 -1.6 -1.6 -5.4 0 -15Z"/></svg>`
   }
+  if (name === 'grok') {
+    return `<svg aria-hidden="true" class="account-symbol" viewBox="-19 -19 38 38" color="#d9d4f7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle r="12.5"/><path d="M-8 11L10 -11"/></svg>`
+  }
   const petal = name === 'codex'
   const ink = petal ? '#a4dfce' : '#f3b594'
   const amount = petal ? 8 : 16
@@ -68,8 +72,9 @@ function emblem(name) {
 }
 function account(name) {
   const title = providerNames[name]
-  const multiProfile = name !== 'agy'
-  const subtitle = name === 'codex' ? 'Codex CLI' : name === 'agy' ? 'Google CLI' : 'CLI'
+  const multiProfile = name !== 'agy' && name !== 'grok'
+  const subtitle =
+    name === 'codex' ? 'Codex CLI' : name === 'agy' ? 'Google CLI' : name === 'grok' ? 'Cursor Agent CLI' : 'CLI'
   return `<div class="account" data-account="${name}">
     <div class="account-name">${emblem(name)}<strong>${title} <span>${subtitle}</span></strong><small id="${name}-auth" role="status">Checking local sign-in</small></div>
     <div class="account-controls">
@@ -109,7 +114,7 @@ export const providerForm = () => `<div class="group planner-settings">
     ${model('codex', 'CLI default')}
     <p class="hint" id="speed-hint" hidden>Fast and Ultrafast use more of your ChatGPT allowance. Availability depends on the signed-in account.</p>
   </div>
-  ${['claude', 'agy', 'openai', 'anthropic'].map((name) => `<div class="model-config" data-config="${name}" hidden>${model(name, accounts.includes(name) ? 'CLI default' : 'Enter model ID')}</div>`).join('')}
+  ${['claude', 'agy', 'grok', 'openai', 'anthropic'].map((name) => `<div class="model-config" data-config="${name}" hidden>${model(name, accounts.includes(name) ? 'CLI default' : 'Enter model ID')}</div>`).join('')}
   <button type="button" data-action="models" class="quiet" hidden>${icon('list')} List models</button>
   </div>
   <div id="model-list" hidden><label>Available models${select('discovered-models', {}, 'Available models')}</label></div>
@@ -246,7 +251,7 @@ export function providerPanel({ current, send, notify, values, changed, probe, p
     $('#codex_model').closest('label').hidden = fast
     $('#speed-hint').hidden = !fast
     $('[data-action="models"]').hidden =
-      fast || !['local', 'compatible', 'openai', 'anthropic', 'codex', 'agy'].includes(chosen)
+      fast || !['local', 'compatible', 'openai', 'anthropic', 'codex', 'agy', 'grok'].includes(chosen)
     for (const name of ['local', 'compatible'])
       $('#' + name + '_json').closest('label').hidden = $('#' + name + '_protocol').value === 'messages'
     if (invalidate) {

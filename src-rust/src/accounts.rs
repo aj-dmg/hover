@@ -97,6 +97,24 @@ impl Status {
         }
     }
     fn from_cli(name: &str, success: bool, out: &[u8], err: &[u8], token: bool) -> Self {
+        if name == "grok" {
+            let raw = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(out),
+                String::from_utf8_lossy(err)
+            )
+            .to_ascii_lowercase();
+            // `cursor-agent status` prints "Not logged in" and still exits 0.
+            return Self::new(
+                if raw.contains("not logged in") || raw.contains("logged out") {
+                    State::SignedOut
+                } else if success && raw.lines().any(|l| l.contains("logged in as ")) {
+                    State::Subscription
+                } else {
+                    State::Unavailable
+                },
+            );
+        }
         if name == "agy" {
             let raw = format!(
                 "{}\n{}",
@@ -175,7 +193,7 @@ impl Account {
         let profile = match name {
             "codex" => p.codex_profile.as_str(),
             "claude" if !p.claude_use_token => p.claude_profile.as_str(),
-            "claude" | "agy" | "gws" => "",
+            "claude" | "agy" | "grok" | "gws" => "",
             _ => bail!("Choose a sign-in provider"),
         };
         ensure!(valid_profile(profile), "Invalid account profile");
@@ -273,9 +291,12 @@ impl Account {
             "codex" => c.args(["login", "status"]),
             "claude" => c.args(["auth", "status", "--json"]),
             "agy" => c.args(["login", "--status"]),
+            "grok" => c.arg("status"),
             _ => c.args(["auth", "status"]),
         };
-        let (success, out, err) = output(c, "", 8, 65536).await?;
+        // Grok Build starts a full Node runtime and checks its session online.
+        let secs = if self.name == "grok" { 20 } else { 8 };
+        let (success, out, err) = output(c, "", secs, 65536).await?;
         Ok(Status::from_cli(
             &self.name, success, &out, &err, self.token,
         ))
@@ -342,6 +363,10 @@ impl Account {
         )
     }
     fn auth_file_stamp(&self) -> Option<(std::time::SystemTime, u64)> {
+        // Grok Build keeps its session in the system credential store.
+        if self.name == "grok" {
+            return None;
+        }
         let dir = self.folder().or_else(|| {
             let env_var = if self.name == "claude" {
                 "CLAUDE_CONFIG_DIR"
@@ -388,6 +413,22 @@ impl Account {
             ensure!(
                 !models.is_empty(),
                 "No models returned. Choose the CLI default."
+            );
+            return Ok(models);
+        }
+        if self.name == "grok" {
+            let work = tempfile::tempdir()?;
+            let mut cmd = self.command(k)?;
+            cmd.current_dir(work.path())
+                .stdin(Stdio::null())
+                .stderr(Stdio::piped())
+                .arg("--list-models");
+            let (success, out, _) = output(cmd, "", 30, 262_144).await?;
+            ensure!(success, "Sign in with Grok Build before listing models");
+            let models = grok_models(&String::from_utf8_lossy(&out), k);
+            ensure!(
+                !models.is_empty(),
+                "No models returned. Sign in with Grok Build or choose the CLI default."
             );
             return Ok(models);
         }
@@ -515,6 +556,15 @@ impl Codex {
         }
     }
 }
+/// `cursor-agent --list-models` prints a heading, then `id - Display name`.
+fn grok_models(text: &str, k: &Keys) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| line.split_once(" - ").map(|(id, _)| id.trim()))
+        .filter(|id| valid_model(id) && !k.redactor.secret(id))
+        .take(150)
+        .map(str::to_owned)
+        .collect()
+}
 fn sign_in_link(name: &str, raw: &str) -> Option<String> {
     if raw.len() > 16384 || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return None;
@@ -540,6 +590,7 @@ fn sign_in_link(name: &str, raw: &str) -> Option<String> {
                 | "auth.claude.com"
         ),
         "gws" | "agy" => host == "accounts.google.com",
+        "grok" => matches!(host, "cursor.com" | "www.cursor.com"),
         _ => false,
     };
     valid.then(|| u.to_string())
@@ -580,6 +631,7 @@ pub fn setup_guide(name: &str) -> Result<()> {
         "codex" => "https://developers.openai.com/codex/cli/",
         "claude" => "https://code.claude.com/docs/en/quickstart",
         "agy" => "https://antigravity.google/docs/install/?tab=cli",
+        "grok" => "https://cursor.com/docs/cli/installation",
         "local" => "https://ollama.com/download",
         _ => bail!("Unknown setup guide"),
     })
@@ -679,7 +731,7 @@ impl LoginManager {
         let flow = async {
             match account.name.as_str() {
                 "codex" => lease.codex(cmd, browser).await?,
-                "claude" | "agy" | "gws" => lease.external(cmd, &account.name).await?,
+                "claude" | "agy" | "grok" | "gws" => lease.external(cmd, &account.name).await?,
                 _ => bail!("Unknown subscription"),
             }
             ensure!(
@@ -758,7 +810,7 @@ impl Lease<'_> {
     async fn external(&mut self, mut cmd: Command, name: &str) -> Result<()> {
         if name == "claude" {
             cmd.args(["auth", "login", "--claudeai"]);
-        } else if name == "agy" {
+        } else if name == "agy" || name == "grok" {
             cmd.arg("login").stdin(Stdio::null());
         } else {
             cmd.args([
@@ -897,6 +949,46 @@ mod tests {
             assert!(sign_in_link("claude", raw).is_none());
         }
         assert!(sign_in_link("claude", "https://claude.ai/oauth/authorize").is_some());
+        let cursor = "https://cursor.com/loginDeepControl?challenge=opaque&mode=login";
+        assert!(sign_in_link("grok", cursor).is_some());
+        assert!(sign_in_link("codex", cursor).is_none());
+        for raw in [
+            "http://cursor.com/loginDeepControl",
+            "https://cursor.com.invalid/",
+            "https://cursor.com@outside.example/",
+        ] {
+            assert!(sign_in_link("grok", raw).is_none());
+        }
+    }
+    #[test]
+    fn grok_build_status_and_model_list_parse_the_cli_text() {
+        let grok = |ok, s: &str| Status::from_cli("grok", ok, s.as_bytes(), b"", false).state;
+        assert_eq!(
+            grok(true, "\u{2713} Logged in as someone@example.org\n"),
+            State::Subscription
+        );
+        assert_eq!(grok(true, "Not logged in\n"), State::SignedOut);
+        assert_eq!(
+            grok(false, "Logged in as someone@example.org"),
+            State::Unavailable
+        );
+        assert_eq!(grok(true, ""), State::Unavailable);
+        // Only the state crosses into the webview, never the account email.
+        assert_eq!(
+            json!(Status::from_cli(
+                "grok",
+                true,
+                b"Logged in as private@example.org",
+                b"",
+                false
+            )),
+            json!({"state":"subscription","plan":null})
+        );
+        let text = "Available models\n\nauto - Auto (default)\ngpt-5.3-codex - Codex 5.3\ncursor-grok-4.6-high-fast - Grok 4.6 Fast\n--bad - Flag\nnot a model line\n";
+        assert_eq!(
+            grok_models(text, &Keys::default()),
+            ["auto", "gpt-5.3-codex", "cursor-grok-4.6-high-fast"]
+        );
     }
     #[test]
     fn profile_names_cannot_introduce_paths_or_cli_flags() {

@@ -20,6 +20,7 @@ export const providers = {
   codex: 'Codex · ChatGPT',
   claude: 'Claude · Subscription',
   agy: 'Antigravity · Google',
+  grok: 'Grok Build · Cursor',
   anthropic: 'Anthropic API',
   openai: 'OpenAI API',
   local: 'Local model',

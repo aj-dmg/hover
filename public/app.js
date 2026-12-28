@@ -782,11 +782,12 @@ function renderStatus() {
         codex: state.prefs.codex_model || 'Codex',
         claude: state.prefs.claude_model || 'Claude',
         agy: state.prefs.agy_model || 'Antigravity',
+        grok: state.prefs.grok_model || 'Grok Build',
       }[v] ||
       state.prefs[v + '_model'] ||
       providers[v]
     model.querySelector('small').textContent =
-      preset?.[1] || { local: 'Local', codex: 'CLI', claude: 'CLI', agy: 'CLI' }[v] || 'API'
+      preset?.[1] || { local: 'Local', codex: 'CLI', claude: 'CLI', agy: 'CLI', grok: 'CLI' }[v] || 'API'
     $('.quick-mode span').textContent = mode
     $('.quick-mode').setAttribute('aria-label', 'Mode · ' + mode)
     $('.quick-mode').classList.toggle('bypass', state.mode === 'yolo')

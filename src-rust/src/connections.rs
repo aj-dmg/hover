@@ -46,7 +46,12 @@ pub(crate) fn needs(p: &Prefs, k: &Keys) -> String {
             "Install Claude Code, or choose another model in Connections".into()
         }
         Vessel::Agy if missing("agy") => {
-            "Install the Antigravity command line tool, or choose another model in Connections".into()
+            "Install the Antigravity command line tool, or choose another model in Connections"
+                .into()
+        }
+        Vessel::Grok if missing("grok") => {
+            "Install the Grok Build command line tool, or choose another model in Connections"
+                .into()
         }
         // Another gateway may not ask for a key. These routers always do.
         Vessel::Compatible => {
@@ -367,8 +372,9 @@ impl Connections {
                 let codex = Account::from_prefs("codex", &p)?;
                 let claude = Account::from_prefs("claude", &p)?;
                 let agy = Account::from_prefs("agy", &p)?;
+                let grok = Account::from_prefs("grok", &p)?;
                 let gws = Account::from_prefs("gws", &active)?;
-                let mut result = json!({"profiles":{"codex":codex.profiles(),"claude":claude.profiles(),"agy":[]},
+                let mut result = json!({"profiles":{"codex":codex.profiles(),"claude":claude.profiles(),"agy":[],"grok":[]},
                     "gws":providers::executable("gws").is_some(),
                     "drafts":providers::executable("gws-mail").is_some(),
                     "login":login_state});
@@ -376,11 +382,19 @@ impl Connections {
                     result["offline"] = json!(true);
                     return Ok(result);
                 }
-                let (cx, cl, ag, workspace) =
-                    tokio::join!(codex.status(&k), claude.status(&k), agy.status(&k), async {
-                        active.workspace && gws.status(&k).await.signed_in()
-                    });
-                result["accounts"] = json!({"codex":cx,"claude":cl,"agy":ag});
+                // Five status checks side by side make a large future. Keep it
+                // on the heap so this handler stays small on a thread's stack.
+                let (cx, cl, ag, gr, workspace) = Box::pin(async {
+                    tokio::join!(
+                        codex.status(&k),
+                        claude.status(&k),
+                        agy.status(&k),
+                        grok.status(&k),
+                        async { active.workspace && gws.status(&k).await.signed_in() }
+                    )
+                })
+                .await;
+                result["accounts"] = json!({"codex":cx,"claude":cl,"agy":ag,"grok":gr});
                 result["workspace_signed_in"] = json!(workspace);
                 if !login_active {
                     if let Ok(mut cache) = self.status_cache.lock() {
@@ -418,6 +432,8 @@ impl Connections {
                         Vessel::Codex
                     } else if name == "agy" {
                         Vessel::Agy
+                    } else if name == "grok" {
+                        Vessel::Grok
                     } else {
                         next.claude_profile = p.claude_profile;
                         next.claude_use_token = false;
@@ -481,10 +497,14 @@ impl Connections {
                         return Ok(json!({"status":"local_key_untested"}));
                     }
                 }
-                if matches!(p.vessel, Vessel::Codex | Vessel::Claude | Vessel::Agy) {
+                if matches!(
+                    p.vessel,
+                    Vessel::Codex | Vessel::Claude | Vessel::Agy | Vessel::Grok
+                ) {
                     let cli_name = match p.vessel {
                         Vessel::Codex => "codex",
                         Vessel::Agy => "agy",
+                        Vessel::Grok => "grok",
                         _ => "claude",
                     };
                     if let Ok(account) = Account::from_prefs(cli_name, &p) {
@@ -570,6 +590,7 @@ impl Connections {
                             }
                         }
                         Vessel::Agy => Account::from_prefs("agy", &p)?.models(&k).await?,
+                        Vessel::Grok => Account::from_prefs("grok", &p)?.models(&k).await?,
                         Vessel::Local | Vessel::Compatible | Vessel::Openai | Vessel::Anthropic => {
                             Target::new(&p, &k)?.models(&rt.http, &k).await?
                         }

@@ -153,6 +153,7 @@ pub enum Vessel {
     Codex,
     Claude,
     Agy,
+    Grok,
     Anthropic,
     #[default]
     Gemini,
@@ -341,6 +342,7 @@ pub struct Prefs {
     pub codex_preset: CodexPreset,
     pub claude_model: String,
     pub agy_model: String,
+    pub grok_model: String,
     pub openai_model: String,
     pub anthropic_model: String,
     pub local_protocol: Protocol,
@@ -393,6 +395,7 @@ impl Default for Prefs {
             codex_preset: CodexPreset::Standard,
             claude_model: String::new(),
             agy_model: String::new(),
+            grok_model: String::new(),
             openai_model: "gpt-4.1-mini".into(),
             anthropic_model: "claude-sonnet-4-6".into(),
             local_protocol: Protocol::Chat,
@@ -433,6 +436,7 @@ impl Prefs {
             Vessel::Carbon => return "Gemini 4 Carbon · Google API".into(),
             Vessel::Claude => ("Claude CLI", &self.claude_model),
             Vessel::Agy => ("Antigravity CLI", &self.agy_model),
+            Vessel::Grok => ("Grok Build CLI", &self.grok_model),
             Vessel::Codex => {
                 if let Some((model, tier)) = self.codex_preset.model_and_tier() {
                     return format!("{model} · {tier} · Codex CLI");
@@ -461,6 +465,7 @@ impl Prefs {
             }
             Vessel::Claude => &mut self.claude_model,
             Vessel::Agy => &mut self.agy_model,
+            Vessel::Grok => &mut self.grok_model,
             Vessel::Openai => &mut self.openai_model,
             Vessel::Anthropic => &mut self.anthropic_model,
             Vessel::Local => &mut self.local_model,
@@ -500,7 +505,12 @@ impl Prefs {
             valid_profile(&self.claude_profile) && valid_profile(&self.codex_profile),
             "Profile names need lowercase letters, numbers, underscores or hyphens"
         );
-        for name in [&self.codex_model, &self.claude_model, &self.agy_model] {
+        for name in [
+            &self.codex_model,
+            &self.claude_model,
+            &self.agy_model,
+            &self.grok_model,
+        ] {
             ensure!(
                 name.is_empty() || valid_model(name),
                 "Enter a valid subscription model ID"

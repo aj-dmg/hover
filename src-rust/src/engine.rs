@@ -2153,6 +2153,7 @@ impl Runtime {
                 Vessel::Anthropic => "Anthropic",
                 Vessel::Claude => "Claude CLI",
                 Vessel::Agy => "Antigravity CLI",
+                Vessel::Grok => "Grok Build CLI",
                 Vessel::Codex => "Codex CLI",
                 Vessel::Local => "local model",
                 Vessel::Compatible => "configured API",

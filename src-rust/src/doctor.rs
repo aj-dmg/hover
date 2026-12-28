@@ -47,7 +47,7 @@ pub async fn report() -> Value {
     let (prefs, keys) = settings::load_prefs_and_keys(&dir, settings::use_vault());
     let supports = platform::capabilities();
     let permissions = platform::Native.permissions();
-    let clis: serde_json::Map<String, Value> = ["codex", "claude", "agy", "gws"]
+    let clis: serde_json::Map<String, Value> = ["codex", "claude", "agy", "grok", "gws"]
         .into_iter()
         .map(|name| {
             (
