@@ -2050,6 +2050,49 @@ impl Runtime {
         self.event("step", json!(entry));
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn log_audit(
+        &self,
+        req_id: Option<&str>,
+        phase: &str,
+        title: &str,
+        reason: &str,
+        app: &str,
+        source: &str,
+        capture_ms: f64,
+    ) {
+        let mode = *self.mode.lock().unwrap();
+        let Ok(at) =
+            time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)
+        else {
+            return;
+        };
+        let entry = Receipt {
+            req_id: req_id
+                .map(str::to_owned)
+                .unwrap_or_else(|| Uuid::new_v4().to_string()),
+            sequence: 1,
+            step: 0,
+            at,
+            mode,
+            elapsed_ms: capture_ms,
+            phase: phase.into(),
+            message: short(title, 220),
+            reason: short(reason, 200),
+            clocks: Clocks {
+                capture: capture_ms,
+                ..Clocks::default()
+            },
+            pick: None,
+            rect: None,
+            source: short(source, 80),
+            preview: String::new(),
+            app: short(app, 48),
+        };
+        let _ = self.store.log(&entry);
+        self.event("step", json!(entry));
+    }
+
     pub async fn inspect(&self, q: &str) -> Result<Value> {
         self.inspect_in_chat(q, None).await
     }
@@ -2076,6 +2119,15 @@ impl Runtime {
             let dev = self.device.clone();
             let screens = tokio::task::spawn_blocking(move || dev.displays(true)).await??;
             ensure!(!screens.is_empty(), "No active displays");
+            self.log_audit(
+                req_id,
+                "inspected",
+                "Listed active displays",
+                "",
+                "",
+                "Display inventory",
+                0.0,
+            );
             return Ok(json!({"answer": displays::describe(&screens, &k.redactor)}));
         }
         let pending = chat.and_then(|scope| scope.lock().unwrap().pending_browser);
@@ -2083,14 +2135,42 @@ impl Runtime {
             .and_then(|pending| pending.reference)
             .or_else(|| chat.and_then(|scope| scope.lock().unwrap().inspected_display));
         let display = match displays::read_target(q) {
-            Some(target) => Some(self.display_relative(target, reference).await?),
+            Some(target) => match self.display_relative(target, reference).await {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    self.log_audit(
+                        req_id,
+                        "stopped",
+                        "Screen reading failed",
+                        &k.redactor.display(&short(&e.to_string(), 160)),
+                        "",
+                        "",
+                        0.0,
+                    );
+                    return Err(e);
+                }
+            },
             None => None,
         };
         let capture = self
             .observe_on(p.pixels, display.as_ref().map(|d| d.id))
             .await;
         self.device.release_capture();
-        let mut f = capture?;
+        let mut f = match capture {
+            Ok(f) => f,
+            Err(e) => {
+                self.log_audit(
+                    req_id,
+                    "stopped",
+                    "Screen reading failed",
+                    &k.redactor.display(&short(&e.to_string(), 160)),
+                    "",
+                    "",
+                    0.0,
+                );
+                return Err(e);
+            }
+        };
         if f.restricted || guard::private_frame(&f) {
             self.log_blocked(req_id, "Screen reading blocked", "Private window", "", None);
             bail!("Protected window excluded");
@@ -2238,6 +2318,15 @@ impl Runtime {
             .answer_screen(&context, &prompt, Some(&f.jpeg), run.is_none())
             .await
             .context(model_failure)?;
+        self.log_audit(
+            req_id,
+            "inspected",
+            "Read active window",
+            where_from.as_deref().unwrap_or(""),
+            &safe_app,
+            &f.source,
+            f.clocks.capture,
+        );
         let mut result = json!({"answer":k.redactor.display(&answer)});
         #[cfg(target_os = "macos")]
         if display.is_none() && f.window.app == "Google Chrome" && page::asks_for_count(q) {
@@ -3483,6 +3572,14 @@ impl Run<'_> {
                 }
             }
             if crate::controls::system_command(goal) {
+                self.log(
+                    "routing",
+                    &c.k.redactor.display(goal),
+                    "Direct system command",
+                    None,
+                    None,
+                    None,
+                )?;
                 ensure!(
                     self.mode != Mode::Background,
                     "System controls are unavailable in Background mode"
@@ -3507,19 +3604,67 @@ impl Run<'_> {
                     self.ticket,
                     crate::controls::system_canonical(goal).unwrap_or_default(),
                 );
-                let done = tokio::task::spawn_blocking(move || {
+                let result = tokio::task::spawn_blocking(move || {
                     ensure!(lock.live(t), "System command stopped");
                     dev.system_command(&command)
                 })
-                .await??
-                .context("This system control is unavailable on this device.")?;
+                .await?;
+                let done = match result {
+                    Ok(Some(done)) => done,
+                    Ok(None) => {
+                        let msg = "This system control is unavailable on this device.";
+                        let _ = self.log("stopped", msg, "Direct system command failed", None, None, None);
+                        bail!("{msg}");
+                    }
+                    Err(e) => {
+                        let _ = self.log(
+                            "stopped",
+                            &c.k.redactor.display(&short(&e.to_string(), 220)),
+                            "Direct system command failed",
+                            None,
+                            None,
+                            None,
+                        );
+                        return Err(e);
+                    }
+                };
                 self.log("complete", &done, "Local system control", None, None, None)?;
                 return Ok(json!({"answer":done,"message":done}));
             }
-            if let Some(result) = self.window_procedure(c, goal).await? {
-                return Ok(result);
+            if displays::is_window_procedure(goal) {
+                self.log(
+                    "routing",
+                    &c.k.redactor.display(goal),
+                    "Direct window procedure",
+                    None,
+                    None,
+                    None,
+                )?;
+            }
+            match self.window_procedure(c, goal).await {
+                Ok(Some(result)) => return Ok(result),
+                Ok(None) => {}
+                Err(e) => {
+                    let _ = self.log(
+                        "stopped",
+                        &c.k.redactor.display(&short(&e.to_string(), 220)),
+                        "Direct window procedure failed",
+                        None,
+                        None,
+                        None,
+                    );
+                    return Err(e);
+                }
             }
             if let Some(shortcut) = crate::controls::direct_shortcut(goal) {
+                self.log(
+                    "routing",
+                    &c.k.redactor.display(goal),
+                    "Direct shortcut",
+                    None,
+                    None,
+                    None,
+                )?;
                 ensure!(
                     self.mode != Mode::Background,
                     "Choose a desktop mode to control the active window"

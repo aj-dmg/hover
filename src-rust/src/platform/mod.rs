@@ -652,6 +652,9 @@ pub trait DesktopDriver: Send + Sync + 'static {
     fn hide_app(&self, _app: &str) -> Result<bool> {
         Ok(false)
     }
+    fn app_window_action(&self, _app: &str, _action: &str) -> Result<bool> {
+        Ok(false)
+    }
 }
 pub fn validate(f: &Frame, action: &Action, lock: &Interlock, ticket: u64) -> Result<()> {
     ensure!(lock.live(ticket), "Stopped or paused");

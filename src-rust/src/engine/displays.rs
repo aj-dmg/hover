@@ -26,7 +26,7 @@ fn qualifier(input: &str) -> Option<(TargetDisplay, std::ops::Range<usize>)> {
         .unwrap()
     });
     static WORDS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:(?:on|to|onto|from) )?(?<which>your|hover'?s|(?:the |my )?(?:main|primary|other|secondary|side|first|second|third|fourth|left(?:most)?|right(?:most)?|middle|center|centre|top|upper|bottom|lower)) (?:screen|display|monitor)\b").unwrap()
+        Regex::new(r"(?i)\b(?:(?:on|to|onto|from) )?(?<which>your|hover'?s|(?:the |my )?(?:main|primary|other|secondary|side|laptop|built-?in|external|first|second|third|fourth|left(?:most)?|right(?:most)?|middle|center|centre|top|upper|bottom|lower)) (?:screen|display|monitor)\b").unwrap()
     });
     if let Some(captures) = NUMBERED.captures(input) {
         let idx = captures.name("num")?.as_str().parse::<usize>().ok()?;
@@ -41,9 +41,9 @@ fn qualifier(input: &str) -> Option<(TargetDisplay, std::ops::Range<usize>)> {
     let clean = normalized.strip_prefix("the ").unwrap_or(&normalized);
     let target = match clean {
         "your" | "hovers" | "hover's" => TargetDisplay::Widget,
-        "main" | "primary" => TargetDisplay::Main,
+        "main" | "primary" | "laptop" | "built-in" | "builtin" => TargetDisplay::Main,
         "first" => TargetDisplay::Index(1),
-        "secondary" | "second" => TargetDisplay::Secondary,
+        "secondary" | "second" | "external" => TargetDisplay::Secondary,
         "third" => TargetDisplay::Index(3),
         "fourth" => TargetDisplay::Index(4),
         "left" | "leftmost" => TargetDisplay::Left,
@@ -86,11 +86,30 @@ pub(super) fn inventory_question(input: &str) -> bool {
             "each monitor",
             "both screens",
             "both displays",
+            "all screens",
+            "all displays",
+            "all monitors",
+            "my screens",
+            "my displays",
+            "my monitors",
+            "every screen",
+            "every display",
+            "every monitor",
+            "external screens",
+            "external displays",
+            "external monitors",
+            "what screens",
+            "what monitors",
+            "what displays",
+            "which screens",
+            "which monitors",
+            "which displays",
             "which screen are you on",
             "which display are you on",
             "which monitor are you on",
             "how many screens",
             "how many displays",
+            "how many monitors",
         ]
         .into_iter()
         .any(|s| q.contains(s))
@@ -446,7 +465,8 @@ pub fn select_relative(
 
 pub(super) fn describe(displays: &[Display], redactor: &guard::Redactor) -> String {
     let mut lines = Vec::new();
-    for display in displays {
+    for display in ordered_displays(displays) {
+        let label = display_label(displays, display.id);
         let role = match (display.primary, display.widget) {
             (true, true) => "main display and Hover’s screen",
             (true, false) => "main display",
@@ -469,7 +489,7 @@ pub(super) fn describe(displays: &[Display], redactor: &guard::Redactor) -> Stri
             apps.join(", ")
         };
         lines.push(format!(
-            "{} ({role}): {visible}.",
+            "{label} [{}] ({role}): {visible}.",
             redactor.display(&short(&display.name, 60))
         ));
     }
@@ -479,6 +499,58 @@ pub(super) fn describe(displays: &[Display], redactor: &guard::Redactor) -> Stri
 enum WindowProcedure {
     Tile(&'static str, Option<TargetDisplay>),
     Hide(String),
+    App(&'static str, String),
+}
+
+fn clean_app_target(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_end_matches(['.', '!', '?'])
+        .trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let stripped = lower
+        .strip_prefix("the ")
+        .or_else(|| lower.strip_prefix("my "))
+        .unwrap_or(&lower);
+    let stripped = stripped
+        .strip_suffix(" window")
+        .or_else(|| stripped.strip_suffix(" app"))
+        .unwrap_or(stripped)
+        .trim();
+    if stripped.is_empty()
+        || matches!(stripped, "window" | "this" | "this window" | "it" | "that")
+    {
+        return None;
+    }
+    if stripped.split_whitespace().count() > 4
+        || stripped.contains("http://")
+        || stripped.contains("https://")
+    {
+        return None;
+    }
+    if let Some(installed) = navigation::installed_application(stripped) {
+        return Some(installed);
+    }
+    // Preserve original casing from the request for matching app titles/processes.
+    let orig_len = trimmed.len();
+    let lead_trim = if lower.starts_with("the ") {
+        4
+    } else if lower.starts_with("my ") {
+        3
+    } else {
+        0
+    };
+    let tail_trim = if lower.ends_with(" window") {
+        7
+    } else if lower.ends_with(" app") {
+        4
+    } else {
+        0
+    };
+    if orig_len <= lead_trim + tail_trim {
+        return None;
+    }
+    Some(trimmed[lead_trim..orig_len - tail_trim].trim().to_owned())
 }
 
 pub(super) fn is_window_procedure(input: &str) -> bool {
@@ -556,6 +628,32 @@ fn parse_window_procedure(input: &str) -> Option<WindowProcedure> {
         "minimize" | "minimize window" | "minimize this window" | "minimize the window"
     ) {
         return Some(WindowProcedure::Tile("minimize", None));
+    }
+    let compound = [" and click ", " and type ", " and open ", " then ", " tab"]
+        .into_iter()
+        .any(|bad| q.contains(bad));
+    if !compound {
+        for (prefixes, action) in [
+            (&["restore and maximize ", "unminimize and maximize "][..], "maximize"),
+            (&["minimize "][..], "minimize"),
+            (&["maximize "][..], "maximize"),
+            (&["restore ", "unminimize "][..], "restore"),
+        ] {
+            for prefix in prefixes {
+                if let Some(rest) = crate::controls::command(input)
+                    .to_ascii_lowercase()
+                    .strip_prefix(prefix)
+                {
+                    let orig = crate::controls::command(input);
+                    let raw_rest = &orig[prefix.len()..];
+                    if !rest.contains(" and ") {
+                        if let Some(app) = clean_app_target(raw_rest) {
+                            return Some(WindowProcedure::App(action, app));
+                        }
+                    }
+                }
+            }
+        }
     }
     if let Some((target, range)) = qualifier(&q) {
         let before = q[..range.start].trim();
@@ -725,6 +823,28 @@ impl Run<'_> {
                 })
                 .await??
             }
+            WindowProcedure::App(action, app) => {
+                let dev = self.engine.device.clone();
+                let lock = self.engine.lock.clone();
+                let t = self.ticket;
+                let name = app.clone();
+                let ok = tokio::task::spawn_blocking(move || -> Result<bool> {
+                    ensure!(lock.live(t), "Window action stopped");
+                    let acted = dev.app_window_action(&name, action)?;
+                    if !acted && action == "minimize" {
+                        return dev.hide_app(&name);
+                    }
+                    Ok(acted)
+                })
+                .await??;
+                ensure!(ok, "{app} is not currently running.");
+                match action {
+                    "minimize" => format!("Minimized {app}."),
+                    "maximize" => format!("Maximized {app}."),
+                    "restore" => format!("Restored {app}."),
+                    _ => format!("Updated {app}."),
+                }
+            }
         };
         self.log(
             "complete",
@@ -838,5 +958,61 @@ mod tests {
             assert_eq!(nav.target(), "Calculator");
         }
         assert!(open_target("On your screen, open Calculator and click History").is_err());
+        assert!(inventory_question("What's on all my monitors?"));
+        assert!(inventory_question("What's on my external monitors?"));
+        assert!(inventory_question("What screens do you see?"));
+        assert_eq!(read_target("What's on my laptop screen?"), Some(TargetDisplay::Main));
+        assert_eq!(
+            read_target("What's on the external monitor?"),
+            Some(TargetDisplay::Secondary)
+        );
+        assert!(matches!(
+            parse_window_procedure("minimize Grok Bot"),
+            Some(WindowProcedure::App("minimize", ref a)) if a.eq_ignore_ascii_case("Grok Bot")
+        ));
+        assert!(matches!(
+            parse_window_procedure("maximize the Grok Bot window"),
+            Some(WindowProcedure::App("maximize", ref a)) if a.eq_ignore_ascii_case("Grok Bot")
+        ));
+        assert!(matches!(
+            parse_window_procedure("restore and maximize the Grok Bot window"),
+            Some(WindowProcedure::App("maximize", ref a)) if a.eq_ignore_ascii_case("Grok Bot")
+        ));
+        assert!(matches!(
+            parse_window_procedure("restore Grok Bot"),
+            Some(WindowProcedure::App("restore", ref a)) if a.eq_ignore_ascii_case("Grok Bot")
+        ));
+        assert!(parse_window_procedure("minimize Grok Bot and click Send").is_none());
+
+        let three = [
+            Display {
+                id: 1,
+                name: r"\\.\DISPLAY5".into(),
+                primary: true,
+                widget: true,
+                bounds: Rect { x: 0., y: 0., w: 2560., h: 1440. },
+                windows: vec![],
+            },
+            Display {
+                id: 2,
+                name: r"\\.\DISPLAY6".into(),
+                primary: false,
+                widget: false,
+                bounds: Rect { x: -1920., y: 0., w: 1920., h: 1080. },
+                windows: vec![],
+            },
+            Display {
+                id: 3,
+                name: r"\\.\DISPLAY1".into(),
+                primary: false,
+                widget: false,
+                bounds: Rect { x: 2560., y: 0., w: 1920., h: 1080. },
+                windows: vec![],
+            },
+        ];
+        let desc = describe(&three, &guard::Redactor::default());
+        assert!(desc.contains("Main"), "desc: {desc}");
+        assert!(desc.contains("Left"), "desc: {desc}");
+        assert!(desc.contains("Right"), "desc: {desc}");
     }
 }

@@ -1397,6 +1397,104 @@ impl DesktopDriver for Native {
         }
         Ok(search.hid)
     }
+    fn app_window_action(&self, app: &str, action: &str) -> Result<bool> {
+        let _dpi = tiling::Dpi::physical();
+        struct Search {
+            app: String,
+            action: String,
+            own_pid: u32,
+            acted: bool,
+        }
+        unsafe extern "system" fn act_matching(w: HWND, data: LPARAM) -> ::windows::core::BOOL {
+            let state = &mut *(data.0 as *mut Search);
+            let id = pid(w);
+            if id == 0 || id == state.own_pid || !IsWindowVisible(w).as_bool() || cloaked(w) {
+                return ::windows::core::BOOL(1);
+            }
+            let ex = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+            if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0 {
+                return ::windows::core::BOOL(1);
+            }
+            let mut buf = [0u16; 512];
+            let len = GetWindowTextW(w, &mut buf);
+            let title = String::from_utf16_lossy(&buf[..len as usize]);
+            let app_name = owner(w);
+            let info = WindowInfo {
+                id: w.0 as u64,
+                pid: id,
+                title: title.clone(),
+                app: app_name.clone(),
+                bounds: frame_rect(w).map(rect).unwrap_or_default(),
+            };
+            if private_window(&info) {
+                return ::windows::core::BOOL(1);
+            }
+            let matched = crate::navigation::same_app(&state.app, &app_name)
+                || (!title.trim().is_empty() && crate::navigation::same_app(&state.app, &title));
+            if !matched {
+                return ::windows::core::BOOL(1);
+            }
+            let iconic = IsIconic(w).as_bool();
+            if !iconic && (info.bounds.w <= 96. || info.bounds.h <= 60.) {
+                return ::windows::core::BOOL(1);
+            }
+            match state.action.as_str() {
+                "minimize" => {
+                    if iconic {
+                        return ::windows::core::BOOL(1);
+                    }
+                    let _ = ShowWindowAsync(w, SW_MINIMIZE);
+                    if rules::poll(Duration::from_millis(700), Duration::from_millis(25), || {
+                        IsIconic(w).as_bool().then_some(())
+                    })
+                    .is_some()
+                    {
+                        state.acted = true;
+                    }
+                }
+                "maximize" => {
+                    if iconic {
+                        let _ = ShowWindow(w, SW_RESTORE);
+                    }
+                    let _ = ShowWindowAsync(w, SW_MAXIMIZE);
+                    hand_foreground(w, id);
+                    if rules::poll(Duration::from_millis(700), Duration::from_millis(25), || {
+                        IsZoomed(w).as_bool().then_some(())
+                    })
+                    .is_some()
+                    {
+                        state.acted = true;
+                    }
+                }
+                "restore" => {
+                    let _ = ShowWindow(w, SW_RESTORE);
+                    hand_foreground(w, id);
+                    if rules::poll(Duration::from_millis(700), Duration::from_millis(25), || {
+                        (!IsIconic(w).as_bool()).then_some(())
+                    })
+                    .is_some()
+                    {
+                        state.acted = true;
+                    }
+                }
+                _ => {}
+            }
+            ::windows::core::BOOL(1)
+        }
+        let mut search = Search {
+            app: app.to_owned(),
+            action: action.to_owned(),
+            own_pid: unsafe { GetCurrentProcessId() },
+            acted: false,
+        };
+        unsafe {
+            let _ = EnumWindows(
+                Some(act_matching),
+                LPARAM(&mut search as *mut Search as isize),
+            );
+        }
+        Ok(search.acted)
+    }
     fn tile_target(&self) -> Result<Frame> {
         tiling::target()
     }
@@ -1413,6 +1511,7 @@ impl DesktopDriver for Native {
         unsafe { foreground() }.ok().map(|w| (w.pid, w.id))
     }
     fn displays(&self, list_windows: bool) -> Result<Vec<Display>> {
+        let _dpi = tiling::Dpi::physical();
         unsafe extern "system" fn collect_monitor(
             hmon: HMONITOR,
             _: HDC,

@@ -9,9 +9,9 @@ use ::windows::Win32::{
 };
 
 // Worker threads are pooled. Restore their previous DPI mode on every return.
-struct Dpi(DPI_AWARENESS_CONTEXT);
+pub(super) struct Dpi(DPI_AWARENESS_CONTEXT);
 impl Dpi {
-    fn physical() -> Result<Self> {
+    pub(super) fn physical() -> Result<Self> {
         let previous =
             unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         ensure!(!previous.0.is_null(), "Could not determine display scale.");
@@ -52,7 +52,7 @@ fn foreground_handle() -> HWND {
 
 // Hover may own focus while its bar or approval card is visible. Never
 // skip a different app's focused dialog to reach a window behind it.
-fn current(expected: Option<HWND>) -> Result<WindowInfo> {
+fn current_window(expected: Option<HWND>, require_resizable: bool) -> Result<WindowInfo> {
     unsafe {
         let fg = foreground_handle();
         ensure!(!fg.is_invalid(), "Focus a resizable window first.");
@@ -65,8 +65,9 @@ fn current(expected: Option<HWND>) -> Result<WindowInfo> {
         ensure!(!private_window(&info), "Protected window excluded.");
         let style = GetWindowLongW(w, GWL_STYLE) as u32;
         let ex = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+        let resizable_ok = !require_resizable || (style & WS_THICKFRAME.0 != 0);
         ensure!(
-            style & WS_THICKFRAME.0 != 0
+            resizable_ok
                 && style & (WS_CHILD.0 | WS_DISABLED.0) == 0
                 && ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0
                 && GetAncestor(w, GA_ROOT) == w
@@ -80,6 +81,14 @@ fn current(expected: Option<HWND>) -> Result<WindowInfo> {
         ensure!(foreground_handle() == fg, "Foreground window changed.");
         Ok(info)
     }
+}
+
+fn current(expected: Option<HWND>) -> Result<WindowInfo> {
+    current_window(expected, true)
+}
+
+fn current_window_for_state() -> Result<WindowInfo> {
+    current_window(None, false)
 }
 
 pub(super) fn target() -> Result<Frame> {
@@ -308,15 +317,15 @@ pub(super) fn place_window_on_display(
 
 pub(super) fn window_action(action: &str, display_id: Option<u32>) -> Result<String> {
     let _dpi = Dpi::physical()?;
-    let win = current(None)?;
+    let win = match action {
+        "minimize" | "maximize" => current_window_for_state()?,
+        _ => current(None)?,
+    };
     let w = hwnd(&win);
     match action {
         "maximize" => {
             unsafe {
-                ensure!(
-                    ShowWindowAsync(w, SW_MAXIMIZE).as_bool(),
-                    "Windows could not maximize this window."
-                );
+                let _ = ShowWindowAsync(w, SW_MAXIMIZE);
             }
             let confirmed = rules::poll(Duration::from_millis(900), Duration::from_millis(30), || {
                 unsafe { IsZoomed(w) }.as_bool().then_some(())
@@ -329,10 +338,7 @@ pub(super) fn window_action(action: &str, display_id: Option<u32>) -> Result<Str
         }
         "minimize" => {
             unsafe {
-                ensure!(
-                    ShowWindowAsync(w, SW_MINIMIZE).as_bool(),
-                    "Windows could not minimize this window."
-                );
+                let _ = ShowWindowAsync(w, SW_MINIMIZE);
             }
             let confirmed = rules::poll(Duration::from_millis(900), Duration::from_millis(30), || {
                 unsafe { IsIconic(w) }.as_bool().then_some(())
