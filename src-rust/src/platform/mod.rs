@@ -200,7 +200,7 @@ pub fn capabilities() -> Capabilities {
             tab_batches: false,
             displays: true,
             window_actions: true,
-            system_commands: false,
+            system_commands: true,
             grok_composer: false,
             credential_store: true,
             global_shortcut: true,

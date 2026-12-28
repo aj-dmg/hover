@@ -19,12 +19,21 @@ use ::windows::{
                 EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
             },
         },
+        Media::Audio::{
+            eConsole, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator,
+            MMDeviceEnumerator,
+        },
         System::{
             Com::*,
             LibraryLoader::GetModuleHandleW,
             Ole::{
                 SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound,
                 SafeArrayUnaccessData,
+            },
+            Registry::{
+                RegCloseKey, RegCreateKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+                HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE,
+                REG_VALUE_TYPE,
             },
             Threading::*,
         },
@@ -1537,6 +1546,41 @@ impl DesktopDriver for Native {
         );
         Ok(())
     }
+    fn system_command(&self, raw: &str) -> Result<Option<String>> {
+        let Some(cmd) = parse_windows_system_command(raw) else {
+            return Ok(None);
+        };
+        match cmd {
+            WinSystemCmd::Mute => {
+                unsafe { audio_set_mute(true)? };
+                Ok(Some("Muted system volume.".into()))
+            }
+            WinSystemCmd::Unmute => {
+                unsafe { audio_set_mute(false)? };
+                Ok(Some("Unmuted system volume.".into()))
+            }
+            WinSystemCmd::VolumeDelta(delta) => {
+                let pct = unsafe { audio_adjust_volume(delta)? };
+                if delta >= 0.0 {
+                    Ok(Some(format!("Raised volume to {pct}%.")))
+                } else {
+                    Ok(Some(format!("Lowered volume to {pct}%.")))
+                }
+            }
+            WinSystemCmd::VolumeLevel(level) => {
+                unsafe { audio_set_volume(level)? };
+                Ok(Some(format!("Set volume to {level}%.")))
+            }
+            WinSystemCmd::DarkMode(target) => {
+                let dark = unsafe { set_windows_dark_mode(target)? };
+                if dark {
+                    Ok(Some("Enabled dark mode.".into()))
+                } else {
+                    Ok(Some("Switched to light mode.".into()))
+                }
+            }
+        }
+    }
     fn dispatch(&self, w: &WindowInfo, a: &Action, l: &Interlock, t: u64) -> Result<()> {
         match &a.gesture {
             Gesture::OpenUrl { url } => {
@@ -1901,4 +1945,243 @@ unsafe fn find_uia_tab(
         }
     }
     None
+}
+
+#[derive(Debug, PartialEq)]
+enum WinSystemCmd {
+    Mute,
+    Unmute,
+    VolumeDelta(f32),
+    VolumeLevel(u32),
+    DarkMode(Option<bool>),
+}
+
+fn parse_windows_system_command(raw: &str) -> Option<WinSystemCmd> {
+    let clean = raw
+        .trim()
+        .trim_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace())
+        .to_lowercase();
+    if matches!(
+        clean.as_str(),
+        "mute" | "mute volume" | "mute audio" | "mute computer" | "mute pc"
+    ) {
+        return Some(WinSystemCmd::Mute);
+    }
+    if matches!(
+        clean.as_str(),
+        "unmute" | "unmute volume" | "unmute audio" | "unmute computer" | "unmute pc"
+    ) {
+        return Some(WinSystemCmd::Unmute);
+    }
+    if matches!(
+        clean.as_str(),
+        "volume up" | "turn volume up" | "louder" | "turn up volume" | "turn up the volume"
+    ) {
+        return Some(WinSystemCmd::VolumeDelta(0.12));
+    }
+    if matches!(
+        clean.as_str(),
+        "volume down"
+            | "turn volume down"
+            | "quieter"
+            | "lower volume"
+            | "turn down volume"
+            | "turn down the volume"
+    ) {
+        return Some(WinSystemCmd::VolumeDelta(-0.12));
+    }
+    let vol_rest = clean
+        .strip_prefix("set volume to ")
+        .or_else(|| clean.strip_prefix("set the volume to "))
+        .or_else(|| clean.strip_prefix("volume to "))
+        .or_else(|| clean.strip_prefix("volume "));
+    if let Some(rest) = vol_rest {
+        if let Ok(lvl) = rest.trim().trim_end_matches('%').trim().parse::<u32>() {
+            return Some(WinSystemCmd::VolumeLevel(lvl.min(100)));
+        }
+    }
+    if matches!(
+        clean.as_str(),
+        "dark mode"
+            | "dark mode on"
+            | "enable dark mode"
+            | "turn on dark mode"
+            | "switch to dark mode"
+    ) {
+        return Some(WinSystemCmd::DarkMode(Some(true)));
+    }
+    if matches!(
+        clean.as_str(),
+        "light mode"
+            | "light mode on"
+            | "dark mode off"
+            | "disable dark mode"
+            | "turn off dark mode"
+            | "switch to light mode"
+    ) {
+        return Some(WinSystemCmd::DarkMode(Some(false)));
+    }
+    if matches!(
+        clean.as_str(),
+        "toggle dark mode" | "toggle appearance" | "switch dark mode"
+    ) {
+        return Some(WinSystemCmd::DarkMode(None));
+    }
+    None
+}
+
+unsafe fn audio_endpoint() -> Result<IAudioEndpointVolume> {
+    let enumerator: IMMDeviceEnumerator =
+        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            .context("Windows Core Audio enumerator unavailable")?;
+    let device = enumerator
+        .GetDefaultAudioEndpoint(eRender, eConsole)
+        .context("No default Windows audio output device")?;
+    device
+        .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+        .context("Could not open Windows endpoint volume control")
+}
+
+unsafe fn audio_set_mute(muted: bool) -> Result<()> {
+    let _com = Apartment::open()?;
+    let ep = audio_endpoint()?;
+    ep.SetMute(muted, std::ptr::null())
+        .context("Could not update Windows mute state")?;
+    Ok(())
+}
+
+unsafe fn audio_adjust_volume(delta: f32) -> Result<u32> {
+    let _com = Apartment::open()?;
+    let ep = audio_endpoint()?;
+    let current = ep
+        .GetMasterVolumeLevelScalar()
+        .context("Could not read current Windows volume")?;
+    let next = (current + delta).clamp(0.0, 1.0);
+    ep.SetMasterVolumeLevelScalar(next, std::ptr::null())
+        .context("Could not set Windows volume")?;
+    if delta > 0.0 {
+        let _ = ep.SetMute(false, std::ptr::null());
+    }
+    Ok((next * 100.0).round() as u32)
+}
+
+unsafe fn audio_set_volume(level: u32) -> Result<()> {
+    let _com = Apartment::open()?;
+    let ep = audio_endpoint()?;
+    let scalar = (level.min(100) as f32) / 100.0;
+    ep.SetMasterVolumeLevelScalar(scalar, std::ptr::null())
+        .context("Could not set Windows volume")?;
+    if level > 0 {
+        let _ = ep.SetMute(false, std::ptr::null());
+    }
+    Ok(())
+}
+
+unsafe fn set_windows_dark_mode(target_dark: Option<bool>) -> Result<bool> {
+    let subkey = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let mut hkey = HKEY::default();
+    RegCreateKeyExW(
+        HKEY_CURRENT_USER,
+        subkey,
+        None,
+        None,
+        REG_OPTION_NON_VOLATILE,
+        KEY_READ | KEY_WRITE,
+        None,
+        &mut hkey,
+        None,
+    )
+    .ok()
+    .context("Could not open Windows Personalize registry key")?;
+
+    let result = (|| -> Result<bool> {
+        let apps_val = w!("AppsUseLightTheme");
+        let sys_val = w!("SystemUsesLightTheme");
+        let enable_dark = match target_dark {
+            Some(dark) => dark,
+            None => {
+                let mut current: u32 = 1;
+                let mut size = size_of::<u32>() as u32;
+                let mut kind = REG_VALUE_TYPE::default();
+                let ok = RegQueryValueExW(
+                    hkey,
+                    apps_val,
+                    None,
+                    Some(&mut kind),
+                    Some(&mut current as *mut u32 as *mut u8),
+                    Some(&mut size),
+                )
+                .is_ok();
+                // 1 = light theme, 0 = dark theme. Flip it.
+                if ok { current != 0 } else { true }
+            }
+        };
+        let light_dword: u32 = if enable_dark { 0 } else { 1 };
+        let bytes = light_dword.to_ne_bytes();
+        RegSetValueExW(hkey, apps_val, None, REG_DWORD, Some(&bytes))
+            .ok()
+            .context("Could not write AppsUseLightTheme")?;
+        RegSetValueExW(hkey, sys_val, None, REG_DWORD, Some(&bytes))
+            .ok()
+            .context("Could not write SystemUsesLightTheme")?;
+        Ok(enable_dark)
+    })();
+
+    let _ = RegCloseKey(hkey);
+    let dark = result?;
+
+    let param = w!("ImmersiveColorSet");
+    let _ = SendMessageTimeoutW(
+        HWND_BROADCAST,
+        WM_SETTINGCHANGE,
+        WPARAM(0),
+        LPARAM(param.as_ptr() as isize),
+        SMTO_ABORTIFHUNG,
+        500,
+        None,
+    );
+    Ok(dark)
+}
+
+#[cfg(test)]
+mod system_command_tests {
+    use super::*;
+
+    #[test]
+    fn parses_canonical_windows_system_commands() {
+        assert_eq!(parse_windows_system_command("mute"), Some(WinSystemCmd::Mute));
+        assert_eq!(
+            parse_windows_system_command("unmute"),
+            Some(WinSystemCmd::Unmute)
+        );
+        assert_eq!(
+            parse_windows_system_command("volume up"),
+            Some(WinSystemCmd::VolumeDelta(0.12))
+        );
+        assert_eq!(
+            parse_windows_system_command("volume down"),
+            Some(WinSystemCmd::VolumeDelta(-0.12))
+        );
+        assert_eq!(
+            parse_windows_system_command("volume 35"),
+            Some(WinSystemCmd::VolumeLevel(35))
+        );
+        assert_eq!(
+            parse_windows_system_command("set volume to 150%"),
+            Some(WinSystemCmd::VolumeLevel(100))
+        );
+        assert_eq!(
+            parse_windows_system_command("dark mode on"),
+            Some(WinSystemCmd::DarkMode(Some(true)))
+        );
+        assert_eq!(
+            parse_windows_system_command("dark mode off"),
+            Some(WinSystemCmd::DarkMode(Some(false)))
+        );
+        assert_eq!(
+            parse_windows_system_command("toggle dark mode"),
+            Some(WinSystemCmd::DarkMode(None))
+        );
+        assert_eq!(parse_windows_system_command("open notepad"), None);
+    }
 }
