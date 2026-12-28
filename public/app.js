@@ -928,7 +928,10 @@ function renderSettings(data) {
       .replace('Alt+', navigator.platform.includes('Mac') ? '⌥ ' : 'Alt ')
       .replace('+', ' ')
     const ver = $('#app-version')
-    if (ver) ver.textContent = state.app_version ? `v${state.app_version}` : ''
+    if (ver) {
+      const sha = state.app_git_sha ? ` · ${state.app_git_sha}` : ''
+      ver.textContent = state.app_version ? `v${state.app_version}${sha}` : ''
+    }
     $('#fire-status').textContent = k.firecrawl ? 'Firecrawl · Key available' : 'Connect Firecrawl'
     $('#memory-mode').textContent = p.embedding
       ? 'Local storage · Google embeddings'

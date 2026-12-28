@@ -1,4 +1,27 @@
+fn stamp_git_sha() {
+    let git_dir = std::path::Path::new("..").join(".git");
+    if git_dir.exists() {
+        let head = git_dir.join("HEAD");
+        println!("cargo:rerun-if-changed={}", head.display());
+        if let Ok(contents) = std::fs::read_to_string(&head) {
+            if let Some(rel_ref) = contents.trim().strip_prefix("ref: ") {
+                println!("cargo:rerun-if-changed={}", git_dir.join(rel_ref).display());
+            }
+        }
+    }
+    let sha = std::process::Command::new("git")
+        .args(["rev-parse", "--short=7", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default();
+    println!("cargo:rustc-env=HOVER_GIT_SHA={sha}");
+}
+
 fn main() {
+    stamp_git_sha();
     #[cfg(feature = "desktop")]
     tauri_build::build();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {

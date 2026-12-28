@@ -78,6 +78,7 @@ pub async fn report() -> Value {
     keys_present.insert("claude", keys.present("claude"));
     let mut report = json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "git_sha": option_env!("HOVER_GIT_SHA").unwrap_or(""),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "profile": if isolated { "isolated" } else { "default" },
@@ -139,7 +140,13 @@ pub fn run(args: &[String]) -> i32 {
         return 0;
     }
     let yes = |v: &Value| if v == true { "yes" } else { "no" };
-    line("Hover", report["version"].as_str().unwrap_or_default());
+    let ver = report["version"].as_str().unwrap_or_default();
+    let sha = report["git_sha"].as_str().unwrap_or_default();
+    if sha.is_empty() {
+        line("Hover", ver);
+    } else {
+        line("Hover", format!("{ver} · {sha}"));
+    }
     line(
         "System",
         format!(

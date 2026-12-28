@@ -1103,6 +1103,7 @@ impl Desktop {
                 }
                 let mut v = rt.snapshot();
                 v["app_version"] = json!(env!("CARGO_PKG_VERSION"));
+                v["app_git_sha"] = json!(option_env!("HOVER_GIT_SHA").unwrap_or(""));
                 v["shortcut"] = json!(*self.shortcut.lock().unwrap());
                 v["shortcut_fallback"] = json!(self.shortcut_fallback);
                 v["widget_width"] = json!(place(app).width.unwrap_or(BAR.0 as u64).clamp(316, 640));
