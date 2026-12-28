@@ -500,9 +500,41 @@ fn ordinal_number(word: &str) -> Option<usize> {
     }
 }
 
+/// Rewrite "go to Chrome and switch to tab 5 (WhatsApp)" into the simple
+/// "switch to tab 5 in Chrome" form. Only a browser-focus lead-in is folded;
+/// every other compound request still goes to the planner.
+fn fold_browser_lead_in(goal: &str) -> std::borrow::Cow<'_, str> {
+    static LEAD: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)^(?:please )?(?:go to|go back to|switch to|focus|bring up|open|jump to) (?:the )?(?P<b>(?:google )?chrome|firefox|brave(?: browser)?|(?:microsoft )?edge|arc)(?: browser)?(?: window)?,? (?:and |then |and then )(?P<rest>.+)$",
+        )
+        .unwrap()
+    });
+    static TRAILING_NOTE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\s*\([^()]{1,40}\)\s*[.!]?\s*$").unwrap());
+    let trimmed = TRAILING_NOTE.replace(goal.trim(), "");
+    if let Some(caps) = LEAD.captures(&trimmed) {
+        let rest = caps["rest"].trim().trim_end_matches(['.', '!']);
+        return std::borrow::Cow::Owned(format!("{rest} in {}", &caps["b"]));
+    }
+    match trimmed {
+        std::borrow::Cow::Owned(s) => std::borrow::Cow::Owned(s),
+        std::borrow::Cow::Borrowed(_) => std::borrow::Cow::Borrowed(goal),
+    }
+}
+
 /// Recognize deterministic browser tab commands (switch, move/reorder, detach,
 /// close current/named, new tab) with optional explicit browser and display.
 pub fn parse(goal: &str) -> Option<TabCommand> {
+    let folded = fold_browser_lead_in(goal);
+    if folded.as_ref() != goal {
+        // A folded lead-in only ever unlocks non-destructive tab switching.
+        return parse_simple(&folded).filter(|cmd| is_select_only_tab_action(&cmd.action));
+    }
+    parse_simple(goal)
+}
+
+fn parse_simple(goal: &str) -> Option<TabCommand> {
     if goal.chars().any(char::is_control) {
         return None;
     }
@@ -1897,8 +1929,18 @@ mod tests {
             "Close this tab and open Notes",
             "Close the tabs you opened",
             "Close this Terminal tab",
+            "Go to Chrome and close every tab",
         ] {
             assert!(parse(rejected).is_none(), "{rejected}");
+        }
+        for folded in [
+            "Go to Chrome and switch to tab 5 (WhatsApp).",
+            "Switch to Chrome and go to tab 5",
+            "Focus the Chrome window, then switch to tab 5",
+        ] {
+            let cmd = parse(folded).unwrap_or_else(|| panic!("{folded}"));
+            assert_eq!(cmd.action, TabAction::Number(5), "{folded}");
+            assert_eq!(cmd.browser, Some("Google Chrome"), "{folded}");
         }
     }
 }

@@ -1078,6 +1078,67 @@ fn lookup_cached_start_menu_shortcut(query: &str) -> Option<(String, std::path::
     }
     hit
 }
+/// The front-most usable, non-private top-level window that belongs to `app`.
+fn running_app_window(app: &str) -> Option<WindowInfo> {
+    struct Search<'a> {
+        app: &'a str,
+        own_pid: u32,
+        found: Option<WindowInfo>,
+    }
+    unsafe extern "system" fn visit(w: HWND, data: LPARAM) -> ::windows::core::BOOL {
+        let s = &mut *(data.0 as *mut Search);
+        let id = pid(w);
+        if id == 0 || id == s.own_pid || !IsWindowVisible(w).as_bool() || cloaked(w) {
+            return ::windows::core::BOOL(1);
+        }
+        let Some(r) = frame_rect(w).map(rect) else {
+            return ::windows::core::BOOL(1);
+        };
+        let style = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+        let surface = rules::Surface {
+            own: false,
+            visible: true,
+            minimized: false,
+            cloaked: false,
+            click_through: click_through(w),
+            helper: style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0,
+            topmost: false,
+            class: &class_name(w),
+            width: r.w,
+            height: r.h,
+        };
+        if rules::choose(&surface, false) != rules::Choice::Take {
+            return ::windows::core::BOOL(1);
+        }
+        let app_name = owner(w);
+        if !crate::navigation::same_app(s.app, &app_name) {
+            return ::windows::core::BOOL(1);
+        }
+        let mut buf = [0u16; 1024];
+        let count = GetWindowTextW(w, &mut buf);
+        let info = WindowInfo {
+            id: w.0 as u64,
+            pid: id,
+            title: String::from_utf16_lossy(&buf[..count as usize]),
+            app: app_name,
+            bounds: r,
+        };
+        if private_window(&info) {
+            return ::windows::core::BOOL(1);
+        }
+        s.found = Some(info);
+        ::windows::core::BOOL(0)
+    }
+    let mut search = Search {
+        app,
+        own_pid: unsafe { GetCurrentProcessId() },
+        found: None,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM(&mut search as *mut Search as isize));
+    }
+    search.found
+}
 pub(crate) fn start_menu_app_name(raw: &str) -> Option<String> {
     lookup_cached_start_menu_shortcut(raw).map(|(name, _)| name)
 }
@@ -1426,8 +1487,23 @@ impl DesktopDriver for Native {
                 return Ok(true);
             }
             let _ = AllowSetForegroundWindow(w.pid);
+            // Windows only lets the foreground thread hand focus away. While a
+            // voice call runs, Hover may not be in front, so borrow the input
+            // queue of the current foreground thread for this one request.
+            let fg = GetForegroundWindow();
+            let fg_thread = if fg.is_invalid() {
+                0
+            } else {
+                GetWindowThreadProcessId(fg, None)
+            };
+            let me = GetCurrentThreadId();
+            let attached =
+                fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool();
             let _ = BringWindowToTop(target);
             let _ = SetForegroundWindow(target);
+            if attached {
+                let _ = AttachThreadInput(me, fg_thread, false);
+            }
             let settled = rules::poll(FOCUS_SETTLE, Duration::from_millis(15), || {
                 (GetForegroundWindow() == target).then_some(())
             });
@@ -1758,6 +1834,13 @@ impl DesktopDriver for Native {
     fn open_app(&self, app: &str) -> Result<()> {
         if app.trim().eq_ignore_ascii_case("safari") {
             let _ = windows_executable(app)?;
+        }
+        // Like macOS `open -a`, bring an already-running app forward instead of
+        // starting another copy. A second chrome.exe opens the profile picker.
+        if let Some(existing) = running_app_window(app) {
+            if self.activate_window(&existing)? {
+                return Ok(());
+            }
         }
         if let Ok(exe) = windows_executable(app) {
             for name in rules::programs(&exe) {
