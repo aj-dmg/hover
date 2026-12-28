@@ -332,6 +332,7 @@ pub struct Prefs {
     pub local_only: bool,
     pub screen: bool,
     pub incognito_shield: bool,
+    pub excluded_apps: String,
     pub client_yolo: bool,
     pub pixels: bool,
     pub thumbnails: bool,
@@ -385,6 +386,7 @@ impl Default for Prefs {
             local_only: false,
             screen: false,
             incognito_shield: true,
+            excluded_apps: String::new(),
             client_yolo: false,
             pixels: false,
             thumbnails: false,
@@ -550,6 +552,14 @@ impl Prefs {
                 && !self.display_name.chars().any(char::is_control)
                 && self.timezone.len() <= 64,
             "Invalid local profile"
+        );
+        ensure!(
+            self.excluded_apps.chars().count() <= 1024
+                && !self
+                    .excluded_apps
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\r')),
+            "Excluded apps list is invalid"
         );
         ensure!(
             self.accent.is_empty() || valid_accent(&self.accent),
@@ -1046,6 +1056,7 @@ fn saved_form(p: &Prefs) -> Result<String> {
         .as_object_mut()
         .context("Expected a settings object")?;
     for (key, unchanged) in [
+        ("excluded_apps", p.excluded_apps.is_empty()),
         ("accent", p.accent.is_empty()),
         (
             "highlight",
@@ -1120,6 +1131,7 @@ pub fn save_prefs(dir: &Path, p: &Prefs, keys: &Keys) -> Result<()> {
     }
     tmp.persist(path)?;
     crate::guard::set_incognito_shield(p.incognito_shield);
+    crate::guard::set_excluded_apps(&p.excluded_apps);
     Ok(())
 }
 /// Shown neutrally while Hover waits for the OS credential store at launch.
@@ -1129,12 +1141,14 @@ pub const KEYCHAIN_WAIT: &str =
 pub fn load_prefs_and_keys(dir: &Path, use_vault: bool) -> (Prefs, Keys) {
     if let Some(p) = saved_prefs(dir) {
         crate::guard::set_incognito_shield(p.incognito_shield);
+        crate::guard::set_excluded_apps(&p.excluded_apps);
         let keys = Keys::for_prefs(use_vault, &p).unwrap_or_else(|_| Keys::load(use_vault));
         return (p, keys);
     }
     let keys = Keys::load(use_vault);
     let prefs = load_prefs(dir, &keys);
     crate::guard::set_incognito_shield(prefs.incognito_shield);
+    crate::guard::set_excluded_apps(&prefs.excluded_apps);
     (prefs, keys)
 }
 
@@ -1168,6 +1182,7 @@ pub fn load_prefs_and_keys_within(
             let prefs =
                 saved_prefs(&fallback_dir).unwrap_or_else(|| load_prefs(&fallback_dir, &empty));
             crate::guard::set_incognito_shield(prefs.incognito_shield);
+            crate::guard::set_excluded_apps(&prefs.excluded_apps);
             (prefs, empty, Some(rx))
         }
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {

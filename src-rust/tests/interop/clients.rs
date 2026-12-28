@@ -239,6 +239,7 @@ async fn tools_are_checked_again_at_invocation_and_request_headers_must_match() 
         mcp::Access {
             desktop: false,
             research: true,
+            observe: false,
         },
     )
     .await
@@ -358,4 +359,138 @@ async fn rejected_tools_leave_all_http_clients_ready_for_the_next_valid_request(
         assert_eq!(ok["result"]["structuredContent"]["state"], "idle");
     }
     assert_eq!(lab.b.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn mcp_observe_displays_annotate_and_exclusions_enforce_privacy() {
+    let lab = Lab::new(
+        TestWindow {
+            lists_windows: true,
+            ..TestWindow::default()
+        },
+        0,
+        false,
+    );
+    let link = bridge::start_with(
+        lab.rt.clone(),
+        mcp::Access {
+            desktop: true,
+            research: false,
+            observe: true,
+        },
+    )
+    .await
+    .unwrap();
+    let key = token(&lab);
+    let list = post(&link, &key)
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let mut names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        vec![
+            "desktop_act",
+            "desktop_displays",
+            "desktop_observe",
+            "overlay_annotate",
+            "run_desktop_task",
+            "status",
+            "stop",
+        ]
+    );
+
+    // 1. desktop_displays returns connected displays marked untrusted.
+    let disp = post(&link, &key)
+        .json(&call(20, "desktop_displays", json!({})))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(disp["result"]["isError"], false);
+    assert_eq!(disp["result"]["structuredContent"]["untrusted"], true);
+    assert_eq!(
+        disp["result"]["structuredContent"]["displays"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // 2. desktop_observe returns sanitized targets & spans marked untrusted.
+    let obs = post(&link, &key)
+        .json(&call(2, "desktop_observe", json!({})))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(obs["result"]["isError"], false);
+    let sc = &obs["result"]["structuredContent"];
+    assert_eq!(sc["untrusted"], true);
+    assert!(sc["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["label"] == "Refresh Metrics"));
+
+    // 3. overlay_annotate highlights Refresh Metrics with zero mouse/keyboard input.
+    let ann = post(&link, &key)
+        .json(&call(3, "overlay_annotate", json!({"target": "Refresh Metrics"})))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(ann["result"]["isError"], false);
+    assert_eq!(ann["result"]["structuredContent"]["located"], true);
+    assert_eq!(lab.count(), 0);
+
+    // 4. Invalid arguments are rejected with JSON-RPC -32602.
+    for (name, args) in [
+        ("desktop_observe", json!({"display": ""})),
+        ("desktop_observe", json!({"extra": true})),
+        ("overlay_annotate", json!({"target": "   "})),
+        ("desktop_displays", json!({"extra": 1})),
+    ] {
+        let resp = post(&link, &key)
+            .json(&call(4, name, args))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(resp["error"]["code"], -32602, "{name} should reject bad args");
+    }
+
+    // 5. User-excluded app blocks desktop_observe fail-closed.
+    {
+        let mut prefs = lab.rt.prefs.write().unwrap();
+        prefs.excluded_apps = "Notes".into();
+    }
+    let blocked = post(&link, &key)
+        .json(&call(5, "desktop_observe", json!({})))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(blocked["result"]["isError"], true);
+    assert_eq!(lab.count(), 0);
 }

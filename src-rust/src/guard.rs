@@ -5,7 +5,7 @@ use std::{
     borrow::Cow,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Condvar, LazyLock, Mutex,
+        Arc, Condvar, LazyLock, Mutex, RwLock,
     },
     time::{Duration, Instant},
 };
@@ -53,6 +53,102 @@ static BROWSER_PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 static INCOGNITO_SHIELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static EXCLUDED_APPS: LazyLock<RwLock<Vec<String>>> = LazyLock::new(|| RwLock::new(Vec::new()));
+
+pub fn parse_excluded_apps(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in raw.split([',', ';', '\n', '\r']) {
+        let trimmed = part.trim();
+        if trimmed.chars().any(char::is_control) {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let clean = lower
+            .strip_suffix(".exe")
+            .or_else(|| lower.strip_suffix(".app"))
+            .unwrap_or(&lower)
+            .trim()
+            .to_owned();
+        let len = clean.chars().count();
+        if !(2..=80).contains(&len) {
+            continue;
+        }
+        if !out.contains(&clean) {
+            out.push(clean);
+            if out.len() >= 64 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+pub fn set_excluded_apps(raw: &str) {
+    let list = parse_excluded_apps(raw);
+    if let Ok(mut guard) = EXCLUDED_APPS.write() {
+        *guard = list;
+    }
+}
+
+pub fn excluded_apps() -> Vec<String> {
+    EXCLUDED_APPS
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+fn contains_word_prefix(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let pos = start + rel;
+        let end = pos + needle.len();
+        let left_ok = haystack[..pos]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let right_ok = needle.chars().count() >= 3
+            || haystack[end..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_alphanumeric());
+        if left_ok && right_ok {
+            return true;
+        }
+        start = pos + needle.len().min(1);
+        while start < haystack.len() && !haystack.is_char_boundary(start) {
+            start += 1;
+        }
+    }
+    false
+}
+
+pub fn window_matches_exclusions(w: &WindowInfo, list: &[String]) -> bool {
+    if list.is_empty() {
+        return false;
+    }
+    let app_lower = w.app.trim().to_ascii_lowercase();
+    let app_stem = app_lower
+        .strip_suffix(".exe")
+        .or_else(|| app_lower.strip_suffix(".app"))
+        .unwrap_or(&app_lower)
+        .trim();
+    let title_lower = w.title.trim().to_ascii_lowercase();
+    list.iter().any(|entry| {
+        crate::navigation::same_app(entry, &w.app)
+            || (!app_stem.is_empty() && contains_word_prefix(app_stem, entry))
+            || (!title_lower.is_empty() && contains_word_prefix(&title_lower, entry))
+    })
+}
+
+pub fn user_excluded_window(w: &WindowInfo) -> bool {
+    let Ok(list) = EXCLUDED_APPS.read() else {
+        return false;
+    };
+    window_matches_exclusions(w, &list)
+}
 
 pub fn incognito_shield_enabled() -> bool {
     INCOGNITO_SHIELD.load(std::sync::atomic::Ordering::Relaxed)
@@ -253,7 +349,9 @@ fn is_private_text(s: &str) -> bool {
     VAULT_WINDOW.is_match(s) || (incognito_shield_enabled() && BROWSER_PRIVATE.is_match(s))
 }
 pub fn private_window(w: &WindowInfo) -> bool {
-    vault_window(w) || (incognito_shield_enabled() && browser_private_window(w))
+    vault_window(w)
+        || user_excluded_window(w)
+        || (incognito_shield_enabled() && browser_private_window(w))
 }
 fn is_private_chrome_label(label: &str) -> bool {
     let clean = normalized(label).to_lowercase();
@@ -994,6 +1092,43 @@ mod tests {
         assert!(lock.resume(t));
         lock.moved(f64::NAN, 0., 5740);
         assert_eq!(lock.state(), "paused");
+    }
+
+    #[test]
+    fn excluded_apps_match_apps_and_titles_without_false_positives() {
+        let list = parse_excluded_apps("QuickBooks.exe, TD, Signal; VS Code\n a , quickbooks");
+        assert_eq!(list, vec!["quickbooks", "td", "signal", "vs code"]);
+        let win = |app: &str, title: &str| WindowInfo {
+            app: app.into(),
+            title: title.into(),
+            ..Default::default()
+        };
+        assert!(window_matches_exclusions(
+            &win("QuickBooks.exe", "Company File"),
+            &list
+        ));
+        assert!(window_matches_exclusions(
+            &win("chrome.exe", "QuickBooks Online - Dashboard"),
+            &list
+        ));
+        assert!(window_matches_exclusions(
+            &win("chrome.exe", "TD EasyWeb - Accounts"),
+            &list
+        ));
+        assert!(window_matches_exclusions(
+            &win("Code.exe", "secrets.env - Visual Studio Code"),
+            &list
+        ));
+        assert!(window_matches_exclusions(&win("Signal.exe", "Chats"), &list));
+        // Short 2-letter token "td" must not match unrelated words like "reddit" or "notepad".
+        assert!(!window_matches_exclusions(
+            &win("chrome.exe", "Reddit - Dive into anything"),
+            &list
+        ));
+        assert!(!window_matches_exclusions(
+            &win("notepad.exe", "notes.txt"),
+            &list
+        ));
     }
 
     #[test]

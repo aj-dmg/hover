@@ -290,7 +290,11 @@ where
                         old.abort();
                     }
                 }
-                let side_effect=method=="tools/call" && !priority && v["params"]["name"]!="status" && mcp::valid_id(&id);
+                let read_only = matches!(
+                    v["params"]["name"].as_str(),
+                    Some("status" | "desktop_displays" | "desktop_observe" | "overlay_annotate")
+                );
+                let side_effect=method=="tools/call" && !priority && !read_only && mcp::valid_id(&id);
                 let key=id.to_string();
                 if side_effect && active.get(&key).is_some_and(|a|!a.is_finished()){
                     send_json(&mut output,&mcp::fail(id,-32600,"Duplicate in-flight ID")).await?;

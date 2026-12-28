@@ -18,6 +18,31 @@ pub enum TargetDisplay {
     Exact(u32),
 }
 
+pub(super) fn parse_selector(raw: &str) -> Option<TargetDisplay> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let clean = lower
+        .strip_prefix("display ")
+        .or_else(|| lower.strip_prefix("monitor "))
+        .or_else(|| lower.strip_prefix("screen "))
+        .unwrap_or(&lower)
+        .trim();
+    if let Ok(idx) = clean.parse::<usize>() {
+        return (1..=9).contains(&idx).then_some(TargetDisplay::Index(idx));
+    }
+    match clean {
+        "main" | "primary" | "laptop" | "built-in" | "builtin" => Some(TargetDisplay::Main),
+        "secondary" | "external" => Some(TargetDisplay::Secondary),
+        "other" => Some(TargetDisplay::Other),
+        "left" | "leftmost" => Some(TargetDisplay::Left),
+        "right" | "rightmost" => Some(TargetDisplay::Right),
+        "middle" | "center" | "centre" => Some(TargetDisplay::Middle),
+        "top" | "upper" => Some(TargetDisplay::Top),
+        "bottom" | "lower" => Some(TargetDisplay::Bottom),
+        "widget" | "hover" => Some(TargetDisplay::Widget),
+        _ => extract_source(raw).1,
+    }
+}
+
 fn qualifier(input: &str) -> Option<(TargetDisplay, std::ops::Range<usize>)> {
     static NUMBERED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(

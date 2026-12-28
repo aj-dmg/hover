@@ -51,6 +51,8 @@ const consent = () => `<div class="group"><h2>Desktop access</h2>
 <p class="hint" id="screen-call-hint" hidden>End the call before saving. Start a new call after saving to use these settings.</p>
 ${sw('screen', 'Read the active window', 'Allow your model and Decision 2 to see the window title and control labels. OCR can read custom controls.')}
 ${sw('incognito_shield', 'Incognito shield', 'Avoid reading anything in Incognito, InPrivate or Private Browsing windows: no text, controls, URLs or screenshots.')}
+${field('excluded_apps', 'Excluded apps and window titles', 'QuickBooks, TD Bank, Bitwarden, Signal', 'maxlength="1024"')}
+<p class="hint">Comma-separated app names or window title keywords. Hover treats matching windows as private: no text, controls, tabs or screenshots.</p>
 ${sw('pixels', 'Include window images', 'Allow snapshots of the active window for tasks and screen questions. Hide private content first.')}
 ${sw('thumbnails', 'Save local previews', 'Keep small screenshots in your activity log. Exports include these images.')}
 </div>

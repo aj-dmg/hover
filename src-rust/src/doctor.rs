@@ -90,6 +90,7 @@ pub async fn report() -> Value {
         "voice": prefs.voice,
         "decision_2": decision,
         "incognito_shield": prefs.incognito_shield,
+        "excluded_apps_count": crate::guard::parse_excluded_apps(&prefs.excluded_apps).len(),
         "client_yolo": prefs.client_yolo,
         "keys_present": keys_present,
         "key_sources": keys.sources(),

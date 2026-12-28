@@ -1672,6 +1672,7 @@ impl Runtime {
     ) -> Result<Self> {
         prefs.validate()?;
         guard::set_incognito_shield(prefs.incognito_shield);
+        guard::set_excluded_apps(&prefs.excluded_apps);
         Ok(Self {
             #[cfg(feature = "desktop")]
             catalog: Default::default(),
@@ -1741,6 +1742,7 @@ impl Runtime {
                 let mut current = self.prefs.write().unwrap();
                 if *current == *initial_prefs {
                     guard::set_incognito_shield(loaded_prefs.incognito_shield);
+                    guard::set_excluded_apps(&loaded_prefs.excluded_apps);
                     *current = loaded_prefs;
                 }
             }
@@ -2188,7 +2190,11 @@ impl Runtime {
                 return Err(e);
             }
         };
-        if f.restricted || guard::private_frame(&f) {
+        let excluded_list = guard::parse_excluded_apps(&p.excluded_apps);
+        if f.restricted
+            || guard::private_frame(&f)
+            || guard::window_matches_exclusions(&f.window, &excluded_list)
+        {
             self.log_blocked(req_id, "Screen reading blocked", "Private window", "", None);
             bail!("Protected window excluded");
         }
@@ -2407,6 +2413,291 @@ impl Runtime {
         )
         .await
     }
+    pub async fn mcp_displays(&self) -> Result<Value> {
+        let _session = self.session()?;
+        let p = self.preferences();
+        ensure!(
+            p.screen,
+            "Enable screen access in Connections > Desktop access > Read the active window."
+        );
+        ensure!(
+            *self.mode.lock().unwrap() != Mode::Background,
+            "Choose a desktop mode to inspect connected displays."
+        );
+        let k = self.secrets();
+        let excluded_list = guard::parse_excluded_apps(&p.excluded_apps);
+        let dev = self.device.clone();
+        let screens = tokio::task::spawn_blocking(move || dev.displays(true)).await??;
+        let list: Vec<Value> = screens
+            .into_iter()
+            .map(|d| {
+                let mut apps = Vec::<String>::new();
+                for w in &d.windows {
+                    if guard::private_window(w)
+                        || guard::window_matches_exclusions(w, &excluded_list)
+                    {
+                        continue;
+                    }
+                    let app = guard::safe_app_name(w, &k.redactor);
+                    if !app.is_empty() && !apps.contains(&app) {
+                        apps.push(app);
+                    }
+                }
+                json!({
+                    "id": d.id,
+                    "name": k.redactor.display(&short(&d.name, 60)),
+                    "primary": d.primary,
+                    "widget": d.widget,
+                    "bounds": d.bounds,
+                    "apps": apps,
+                })
+            })
+            .collect();
+        Ok(json!({ "displays": list, "untrusted": true }))
+    }
+
+    pub async fn mcp_observe(
+        &self,
+        display_selector: Option<&str>,
+        include_controls: bool,
+    ) -> Result<Value> {
+        let _session = self.session()?;
+        let p = self.preferences();
+        ensure!(
+            p.screen,
+            "Enable screen access in Connections > Desktop access > Read the active window."
+        );
+        ensure!(
+            *self.mode.lock().unwrap() != Mode::Background,
+            "Choose a desktop mode to observe the screen."
+        );
+        let k = self.secrets();
+        let excluded_list = guard::parse_excluded_apps(&p.excluded_apps);
+        let req_id = Uuid::new_v4().to_string();
+        let display_id = match display_selector.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(sel) => {
+                let target = displays::parse_selector(sel)
+                    .context("Unknown display selector. Use left, right, middle, main, or a display number.")?;
+                let active = self.active_display().await;
+                Some(self.display_relative(target, active).await?.id)
+            }
+            None => None,
+        };
+        let observed = self.observe_on(false, display_id).await;
+        self.device.release_capture();
+        let mut f = observed?;
+        if f.restricted
+            || guard::private_frame(&f)
+            || guard::window_matches_exclusions(&f.window, &excluded_list)
+        {
+            self.log_blocked(
+                Some(&req_id),
+                "MCP observe blocked",
+                "Private window",
+                "",
+                None,
+            );
+            bail!("Protected window excluded");
+        }
+        let safe_app = guard::safe_app_name(&f.window, &k.redactor);
+        if f.browser_alert {
+            self.log_blocked(
+                Some(&req_id),
+                "MCP observe blocked",
+                "Browser Guard · recent tab alert",
+                &safe_app,
+                Some(f.window.bounds),
+            );
+            bail!("{READ_BROWSER_BLOCK}");
+        }
+        if let Some((area, source, kind)) = guard::injection_finding(&f) {
+            self.log_blocked(
+                Some(&req_id),
+                "MCP observe blocked",
+                &format!("{source} · {kind}"),
+                &safe_app,
+                Some(area),
+            );
+            bail!("{READ_BLOCK}");
+        }
+        k.redactor.sanitize(&mut f, false);
+        self.log_audit(
+            Some(&req_id),
+            "inspected",
+            "MCP desktop observe",
+            display_selector.unwrap_or("active window"),
+            &safe_app,
+            &f.source,
+            f.clocks.capture,
+        );
+        let targets: Vec<Value> = if include_controls {
+            f.targets
+                .iter()
+                .filter(|t| !t.protected)
+                .take(120)
+                .map(|t| {
+                    json!({
+                        "role": t.role,
+                        "label": short(&t.label, 160),
+                        "context": short(&t.context, 160),
+                        "rect": t.rect,
+                        "editable": t.editable,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let spans: Vec<Value> = f
+            .spans
+            .iter()
+            .take(60)
+            .map(|s| json!({ "text": short(&s.text, 200), "rect": s.rect }))
+            .collect();
+        Ok(json!({
+            "app": safe_app,
+            "title": short(&f.window.title, 160),
+            "bounds": f.window.bounds,
+            "source": f.source,
+            "controlsCapped": f.controls_capped,
+            "targets": targets,
+            "spans": spans,
+            "untrusted": true,
+        }))
+    }
+
+    pub async fn mcp_annotate(
+        &self,
+        target_label: &str,
+        display_selector: Option<&str>,
+    ) -> Result<Value> {
+        let _session = self.session()?;
+        let p = self.preferences();
+        ensure!(
+            p.screen,
+            "Enable screen access in Connections > Desktop access > Read the active window."
+        );
+        let mode = *self.mode.lock().unwrap();
+        ensure!(
+            mode != Mode::Background,
+            "Choose a desktop mode to annotate controls."
+        );
+        let trimmed = target_label.trim();
+        ensure!(
+            !trimmed.is_empty()
+                && trimmed.chars().count() <= 320
+                && !trimmed.chars().any(char::is_control),
+            "Name one visible button, link, or item."
+        );
+        let k = self.secrets();
+        let excluded_list = guard::parse_excluded_apps(&p.excluded_apps);
+        let lower = trimmed.to_ascii_lowercase();
+        let button = lower.ends_with(" button");
+        let link = lower.ends_with(" link");
+        let name = if button {
+            &trimmed[..trimmed.len() - 7]
+        } else if link {
+            &trimmed[..trimmed.len() - 5]
+        } else {
+            trimmed
+        };
+        let display_id = match display_selector.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(sel) => {
+                let target = displays::parse_selector(sel)
+                    .context("Unknown display selector. Use left, right, middle, main, or a display number.")?;
+                let active = self.active_display().await;
+                Some(self.display_relative(target, active).await?.id)
+            }
+            None => None,
+        };
+        let observed = self.observe_on(false, display_id).await;
+        self.device.release_capture();
+        let f = observed?;
+        ensure!(
+            !f.restricted
+                && !guard::private_frame(&f)
+                && !guard::window_matches_exclusions(&f.window, &excluded_list),
+            "Protected window excluded"
+        );
+        ensure!(!f.browser_alert, "{}", READ_BROWSER_BLOCK);
+        ensure!(guard::injection_region(&f).is_none(), "{}", READ_BLOCK);
+        let incomplete = f.source.contains("(partial)") && !f.controls_capped;
+        let mut found: Option<(Frame, Rect)> = if !incomplete {
+            explicit::match_point_target(&f, name, button, link).map(|t| {
+                let r = t.rect;
+                (f.clone(), r)
+            })
+        } else {
+            None
+        };
+        if found.is_none() && display_id.is_none() {
+            let fg_id = (f.window.pid, f.window.id);
+            let dev = self.device.clone();
+            if let Ok(screens) = tokio::task::spawn_blocking(move || dev.displays(true))
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("no displays")))
+            {
+                for screen in screens {
+                    let observed_other = self.observe_on(false, Some(screen.id)).await;
+                    self.device.release_capture();
+                    let Ok(other) = observed_other else {
+                        continue;
+                    };
+                    if (other.window.pid, other.window.id) == fg_id
+                        || other.restricted
+                        || guard::private_frame(&other)
+                        || guard::window_matches_exclusions(&other.window, &excluded_list)
+                        || other.browser_alert
+                        || guard::injection_region(&other).is_some()
+                        || (other.source.contains("(partial)") && !other.controls_capped)
+                    {
+                        continue;
+                    }
+                    if let Some(t) = explicit::match_point_target(&other, name, button, link) {
+                        let r = t.rect;
+                        found = Some((other, r));
+                        break;
+                    }
+                }
+            }
+        }
+        let Some((target_frame, target_rect)) = found else {
+            bail!("Could not locate one visible control with that label. No input sent.");
+        };
+        let area = explicit::position(target_frame.window.bounds, target_rect);
+        let safe_app = guard::safe_app_name(&target_frame.window, &k.redactor);
+        let req_id = Uuid::new_v4().to_string();
+        if let Ok(at) =
+            time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)
+        {
+            let entry = Receipt {
+                req_id,
+                sequence: 1,
+                step: 1,
+                at,
+                mode,
+                elapsed_ms: target_frame.observation_ms,
+                phase: "point".into(),
+                message: "Located one control".into(),
+                reason: area.into(),
+                clocks: target_frame.clocks.clone(),
+                pick: None,
+                rect: Some(target_rect),
+                source: short(&target_frame.source, 80),
+                preview: String::new(),
+                app: short(&safe_app, 48),
+            };
+            let _ = self.store.log(&entry);
+            self.event("step", json!(entry));
+        }
+        Ok(json!({
+            "located": true,
+            "app": safe_app,
+            "area": area,
+            "rect": target_rect,
+        }))
+    }
+
     pub async fn run(&self, id: String, goal: String, origin: Origin) -> Result<Value> {
         self.run_inner(id, goal, origin, None, false, None).await
     }

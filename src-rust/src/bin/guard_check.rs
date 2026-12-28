@@ -47,6 +47,7 @@ async fn main() -> Result<()> {
     let access = reflexdesk::mcp::Access {
         desktop: !std::env::args().any(|s| s == "--no-desktop"),
         research: live || std::env::args().any(|s| s == "--research"),
+        observe: false,
     };
     let seen = Arc::new(AtomicUsize::new(0));
     let receipt = seen.clone();

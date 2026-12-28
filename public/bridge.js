@@ -5,6 +5,7 @@ export const bridgeForm = () => `<div class="group" id="client-access">
   <div class="panel-head"><h2>Local bridge</h2><span class="hint" id="bridge-status" role="status">Off</span></div>
   <p class="hint">Connect trusted local MCP clients and Browser Guard for this session. Clients can check status and stop work. Change access while the bridge is off.</p>
   ${sw('client-desktop', 'Desktop requests', 'In Safety mode, you approve each client input. Clients cannot approve actions or read saved memories.')}
+  ${sw('client-observe', 'Screen observe & guide', 'Expose desktop_displays, desktop_observe, overlay_annotate, and desktop_act to local MCP clients (Antigravity, Claude Code, Cursor). Private and excluded windows stay strictly blocked.')}
   ${sw('client_yolo', 'Skip routine approvals in YOLO', 'Applies to MCP clients. Phone requests always need approval. Save before starting the bridge. Sensitive actions still need approval.')}
   ${sw('client-research', 'Public web research', 'Allow Firecrawl queries of up to five pages each. Uses your credits and returns public results to the client.')}
   <div class="button-row"><button type="button" class="soft" data-action="link" id="bridge-button">Start bridge</button><button type="button" class="quiet" data-action="config">${icon('plugs-connected')} Connect an MCP client</button></div>
@@ -15,9 +16,11 @@ export function bridgePanel({ send, current, notify, protect }) {
   let active = false,
     revision = 0
   $('#client-desktop').checked = true
+  $('#client-observe').checked = true
   function state(data) {
     if (data.access) {
       $('#client-desktop').checked = data.access.desktop
+      $('#client-observe').checked = !!data.access.observe
       $('#client-research').checked = data.access.research
     }
     active = !!data.active
@@ -26,6 +29,7 @@ export function bridgePanel({ send, current, notify, protect }) {
     $('#bridge-status').textContent = active ? 'Listening on 127.0.0.1 · ' + data.port : 'Off'
     $('#bridge-status').classList.toggle('active', active)
     $('#client-desktop').disabled = active
+    $('#client-observe').disabled = active
     $('#client_yolo').disabled = active
     $('#client-research').disabled = active || noWeb
     if (!active && noWeb) $('#client-research').checked = false
@@ -42,7 +46,11 @@ export function bridgePanel({ send, current, notify, protect }) {
     const settings = toggle
       ? {
           enabled: !active,
-          access: { desktop: $('#client-desktop').checked, research: $('#client-research').checked },
+          access: {
+            desktop: $('#client-desktop').checked,
+            research: $('#client-research').checked,
+            observe: $('#client-observe').checked,
+          },
         }
       : {}
     const status = await send('bridge', settings)

@@ -85,7 +85,7 @@ pub(super) fn parse_point(goal: &str) -> Option<&str> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
-fn match_point_target<'a>(
+pub(super) fn match_point_target<'a>(
     f: &'a Frame,
     name: &str,
     button: bool,
@@ -191,7 +191,7 @@ fn match_point_target<'a>(
     None
 }
 
-fn position(window: Rect, target: Rect) -> &'static str {
+pub(super) fn position(window: Rect, target: Rect) -> &'static str {
     let (x, y) = target.center();
     let column = ((x - window.x) * 3. / window.w.max(1.)) as usize;
     let row = ((y - window.y) * 3. / window.h.max(1.)) as usize;
