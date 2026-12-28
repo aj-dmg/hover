@@ -863,3 +863,46 @@ fn dedup_nested_targets(targets: &mut Vec<crate::model::Target>) {
         keep
     });
 }
+
+/// Whether a visible window sitting above the capture target in z-order can be
+/// ignored without exposing a foreign or private window.
+pub fn ignore_covering_window(
+    own_process: bool,
+    same_target_process: bool,
+    owned_by_target: bool,
+    helper: bool,
+    class: &str,
+    private_window: bool,
+) -> bool {
+    if own_process {
+        return true;
+    }
+    if private_window {
+        return false;
+    }
+    same_target_process
+        && (owned_by_target || helper || class.eq_ignore_ascii_case("tooltips_class32"))
+}
+
+/// Map fixed Windows capture error strings to safe diagnostic suffixes for
+/// `Frame.source` without ever leaking window titles, paths, or secrets.
+pub fn capture_withheld_tag(err: &str) -> &'static str {
+    match err {
+        "Move covering windows away before screen capture" => " (pixels withheld: covered)",
+        "Target unavailable" => " (pixels withheld: z-order)",
+        "Keep the target window on one display" => " (pixels withheld: spanning)",
+        "Display unavailable" => " (pixels withheld: display)",
+        "Unsupported display rotation" => " (pixels withheld: rotation)",
+        _ => {
+            let lower = err.to_ascii_lowercase();
+            if lower.contains("no desktop frame")
+                || lower.contains("887a0027")
+                || lower.contains("wait timeout")
+            {
+                " (pixels withheld: timeout)"
+            } else {
+                " (pixels withheld)"
+            }
+        }
+    }
+}

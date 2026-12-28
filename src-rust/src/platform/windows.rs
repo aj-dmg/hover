@@ -11,7 +11,7 @@ use ::windows::{
     Win32::{
         Foundation::{CloseHandle, HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
-            Direct3D::D3D_DRIVER_TYPE_HARDWARE,
+            Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
             Direct3D11::*,
             Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
             Dxgi::*,
@@ -627,97 +627,148 @@ impl Drop for FrameLease {
     }
 }
 unsafe fn picture(win: &WindowInfo) -> Result<(Vec<u8>, i32, i32)> {
-    // Refuse a crop if a foreign window is above the target. The app's own windows
-    // are excluded with display affinity when they are created.
+    // Refuse a crop if a foreign or private window is above the target. Hover's
+    // own windows are excluded with display affinity when created, and same-app
+    // tooltips/owned non-private popups (such as Chrome's hover title tooltip)
+    // belong to the target window itself.
     let mut w = GetTopWindow(None)?;
-    for _ in 0..256 {
+    let me = GetCurrentProcessId();
+    for _ in 0..512 {
         if w == hwnd(win) {
             break;
         }
-        if pid(w) != GetCurrentProcessId() {
+        let w_pid = pid(w);
+        if w_pid != me {
             if let Some(other) = frame_rect(w) {
-                ensure!(
-                    !covers(
-                        rect(other),
-                        win.bounds,
-                        IsWindowVisible(w).as_bool() && !IsIconic(w).as_bool(),
-                        cloaked(w),
-                        click_through(w),
-                    ),
-                    "Move covering windows away before screen capture"
+                let is_covering = covers(
+                    rect(other),
+                    win.bounds,
+                    IsWindowVisible(w).as_bool() && !IsIconic(w).as_bool(),
+                    cloaked(w),
+                    click_through(w),
                 );
+                if is_covering {
+                    let ignored = if w_pid == win.pid {
+                        let owned_by_target = GetWindow(w, GW_OWNER)
+                            .ok()
+                            .is_some_and(|o| o == hwnd(win));
+                        let helper = (GetWindowLongW(w, GWL_EXSTYLE) as u32)
+                            & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0)
+                            != 0;
+                        let cls = class_name(w);
+                        let mut buf = [0u16; 512];
+                        let len = GetWindowTextW(w, &mut buf);
+                        let title = String::from_utf16_lossy(&buf[..len as usize]);
+                        let is_private = private_window(&WindowInfo {
+                            id: w.0 as u64,
+                            pid: w_pid,
+                            title,
+                            app: win.app.clone(),
+                            bounds: rect(other),
+                        });
+                        rules::ignore_covering_window(
+                            false,
+                            true,
+                            owned_by_target,
+                            helper,
+                            &cls,
+                            is_private,
+                        )
+                    } else {
+                        false
+                    };
+                    ensure!(ignored, "Move covering windows away before screen capture");
+                }
             }
         }
-        w = GetWindow(w, GW_HWNDNEXT)?;
-    }
-    ensure!(w == hwnd(win), "Target unavailable");
-    let mut device = None;
-    let mut ctx = None;
-    D3D11CreateDevice(
-        None,
-        D3D_DRIVER_TYPE_HARDWARE,
-        HMODULE::default(),
-        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-        None,
-        D3D11_SDK_VERSION,
-        Some(&mut device),
-        None,
-        Some(&mut ctx),
-    )?;
-    let dev = device.context("No graphics device")?;
-    let ctx = ctx.context("No graphics context")?;
-    let adapter = dev.cast::<IDXGIDevice>()?.GetAdapter()?;
-    let b = win.bounds;
-    for index in 0..16 {
-        let Ok(output) = adapter.EnumOutputs(index) else {
+        let Ok(next) = GetWindow(w, GW_HWNDNEXT) else {
             break;
         };
-        let desc = output.GetDesc()?;
-        let screen = rect(desc.DesktopCoordinates);
-        if !screen.contains(b.center()) {
-            continue;
-        }
-        let (left, top, width, height) =
-            capture_crop(b, screen).context("Keep the target window on one display")?;
-        let duplication = output.cast::<IDXGIOutput1>()?.DuplicateOutput(&dev)?;
-        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
-        let mut res = None;
-        duplication.AcquireNextFrame(480, &mut info, &mut res)?;
-        let _lease = FrameLease(duplication);
-        let src: ID3D11Texture2D = res.context("No desktop frame")?.cast()?;
-        let mut td = D3D11_TEXTURE2D_DESC::default();
-        src.GetDesc(&mut td);
-        ensure!(
-            td.Width == screen.w as u32 && td.Height == screen.h as u32,
-            "Unsupported display rotation"
-        );
-        td.Width = width as u32;
-        td.Height = height as u32;
-        td.Usage = D3D11_USAGE_STAGING;
-        td.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-        td.BindFlags = 0;
-        td.MiscFlags = 0;
-        let mut sm = None;
-        dev.CreateTexture2D(&td, None, Some(&mut sm))?;
-        let dst = sm.context("Missing staging surface")?;
-        let region = D3D11_BOX {
-            left: left as u32,
-            top: top as u32,
-            front: 0,
-            right: (left + width) as u32,
-            bottom: (top + height) as u32,
-            back: 1,
+        w = next;
+    }
+    ensure!(w == hwnd(win), "Target unavailable");
+    // Enumerate every DXGI adapter so multi-GPU laptops (e.g., NVIDIA dGPU +
+    // Intel iGPU) find outputs attached to any adapter, then create the D3D11
+    // device on the exact adapter that owns the target display.
+    let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+    let b = win.bounds;
+    for adapter_idx in 0..16 {
+        let Ok(adapter) = factory.EnumAdapters1(adapter_idx) else {
+            break;
         };
-        ctx.CopySubresourceRegion(&dst, 0, 0, 0, 0, &src, 0, Some(&region));
-        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-        ctx.Map(&dst, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
-        for y in 0..height as usize {
-            let ptr = map.pData.cast::<u8>().add(y * map.RowPitch as usize);
-            pixels.extend_from_slice(std::slice::from_raw_parts(ptr, width as usize * 4));
+        for output_idx in 0..16 {
+            let Ok(output) = adapter.EnumOutputs(output_idx) else {
+                break;
+            };
+            let desc = output.GetDesc()?;
+            let screen = rect(desc.DesktopCoordinates);
+            if !screen.contains(b.center()) {
+                continue;
+            }
+            let (left, top, width, height) =
+                capture_crop(b, screen).context("Keep the target window on one display")?;
+            let base_adapter: IDXGIAdapter = adapter.cast()?;
+            let mut device = None;
+            let mut ctx = None;
+            D3D11CreateDevice(
+                Some(&base_adapter),
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut ctx),
+            )?;
+            let dev = device.context("No graphics device")?;
+            let ctx = ctx.context("No graphics context")?;
+            let duplication = output.cast::<IDXGIOutput1>()?.DuplicateOutput(&dev)?;
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut res = None;
+            if let Err(e) = duplication.AcquireNextFrame(480, &mut info, &mut res) {
+                if e.code() == DXGI_ERROR_WAIT_TIMEOUT {
+                    duplication.AcquireNextFrame(250, &mut info, &mut res)?;
+                } else {
+                    return Err(e.into());
+                }
+            }
+            let _lease = FrameLease(duplication);
+            let src: ID3D11Texture2D = res.context("No desktop frame")?.cast()?;
+            let mut td = D3D11_TEXTURE2D_DESC::default();
+            src.GetDesc(&mut td);
+            ensure!(
+                td.Width == screen.w as u32 && td.Height == screen.h as u32,
+                "Unsupported display rotation"
+            );
+            td.Width = width as u32;
+            td.Height = height as u32;
+            td.Usage = D3D11_USAGE_STAGING;
+            td.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            td.BindFlags = 0;
+            td.MiscFlags = 0;
+            let mut sm = None;
+            dev.CreateTexture2D(&td, None, Some(&mut sm))?;
+            let dst = sm.context("Missing staging surface")?;
+            let region = D3D11_BOX {
+                left: left as u32,
+                top: top as u32,
+                front: 0,
+                right: (left + width) as u32,
+                bottom: (top + height) as u32,
+                back: 1,
+            };
+            ctx.CopySubresourceRegion(&dst, 0, 0, 0, 0, &src, 0, Some(&region));
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(&dst, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+            for y in 0..height as usize {
+                let ptr = map.pData.cast::<u8>().add(y * map.RowPitch as usize);
+                pixels.extend_from_slice(std::slice::from_raw_parts(ptr, width as usize * 4));
+            }
+            ctx.Unmap(&dst, 0);
+            return Ok((pixels, width, height));
         }
-        ctx.Unmap(&dst, 0);
-        return Ok((pixels, width, height));
     }
     bail!("Display unavailable")
 }
@@ -1178,7 +1229,7 @@ fn observe_window(win: &WindowInfo, pixels: bool, require_foreground: bool) -> R
                 }
             }
             Err(e) if f.targets.is_empty() => return Err(e),
-            Err(_) => f.source.push_str(" (pixels withheld)"),
+            Err(e) => f.source.push_str(rules::capture_withheld_tag(&e.to_string())),
         }
         f.clocks.capture = elapsed(start);
     }

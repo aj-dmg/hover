@@ -832,3 +832,94 @@ fn whatsapp_style_outer_row_and_verbose_inner_cell_collapse_to_one_target() {
     assert_eq!(targets[1].role, "button");
     assert_eq!(targets[1].label, "Menu");
 }
+
+#[test]
+fn ignore_covering_window_allows_same_app_popups_but_blocks_foreign_and_private() {
+    assert!(ignore_covering_window(
+        true, false, false, false, "AnyClass", false
+    ));
+    assert!(ignore_covering_window(
+        false,
+        true,
+        false,
+        true,
+        "Chrome_WidgetWin_1",
+        false
+    ));
+    assert!(ignore_covering_window(
+        false,
+        true,
+        true,
+        false,
+        "Chrome_WidgetWin_1",
+        false
+    ));
+    assert!(ignore_covering_window(
+        false,
+        true,
+        false,
+        false,
+        "tooltips_class32",
+        false
+    ));
+    assert!(!ignore_covering_window(
+        false,
+        true,
+        false,
+        false,
+        "Chrome_WidgetWin_1",
+        false
+    ));
+    assert!(!ignore_covering_window(
+        false,
+        true,
+        true,
+        true,
+        "tooltips_class32",
+        true
+    ));
+    assert!(!ignore_covering_window(
+        false,
+        false,
+        true,
+        true,
+        "tooltips_class32",
+        false
+    ));
+}
+
+#[test]
+fn capture_withheld_tag_maps_fixed_categories_without_leaking_text() {
+    assert_eq!(
+        capture_withheld_tag("Move covering windows away before screen capture"),
+        " (pixels withheld: covered)"
+    );
+    assert_eq!(
+        capture_withheld_tag("Target unavailable"),
+        " (pixels withheld: z-order)"
+    );
+    assert_eq!(
+        capture_withheld_tag("Keep the target window on one display"),
+        " (pixels withheld: spanning)"
+    );
+    assert_eq!(
+        capture_withheld_tag("Display unavailable"),
+        " (pixels withheld: display)"
+    );
+    assert_eq!(
+        capture_withheld_tag("Unsupported display rotation"),
+        " (pixels withheld: rotation)"
+    );
+    assert_eq!(
+        capture_withheld_tag("No desktop frame"),
+        " (pixels withheld: timeout)"
+    );
+    assert_eq!(
+        capture_withheld_tag("DXGI_ERROR_WAIT_TIMEOUT (0x887A0027)"),
+        " (pixels withheld: timeout)"
+    );
+    assert_eq!(
+        capture_withheld_tag("Secret Window Title failed unexpectedly"),
+        " (pixels withheld)"
+    );
+}
