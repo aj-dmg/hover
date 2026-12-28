@@ -390,6 +390,13 @@ unsafe fn writable_document_editor(win: &WindowInfo, e: &IUIAutomationElement) -
     rules::writable_document(win.pid, owner, read_only, focusable)
 }
 
+unsafe fn cached_bool(e: &IUIAutomationElement, prop: UIA_PROPERTY_ID) -> bool {
+    e.GetCachedPropertyValue(prop)
+        .ok()
+        .and_then(|v| bool::try_from(&v).ok())
+        .unwrap_or(false)
+}
+
 unsafe fn scan_once(win: &WindowInfo) -> Result<Frame> {
     let _init = Apartment::open()?;
     let now = Instant::now();
@@ -405,6 +412,9 @@ unsafe fn scan_once(win: &WindowInfo) -> Result<Frame> {
         UIA_BoundingRectanglePropertyId,
         UIA_IsEnabledPropertyId,
         UIA_IsOffscreenPropertyId,
+        UIA_IsInvokePatternAvailablePropertyId,
+        UIA_IsSelectionItemPatternAvailablePropertyId,
+        UIA_IsKeyboardFocusablePropertyId,
     ] {
         cache.AddProperty(property)?;
     }
@@ -511,7 +521,7 @@ unsafe fn scan_once(win: &WindowInfo) -> Result<Frame> {
             }
         }
         let edit = edit || notepad_doc || writable_doc;
-        let interactive = edit
+        let known_interactive = edit
             || [
                 UIA_ButtonControlTypeId,
                 UIA_RadioButtonControlTypeId,
@@ -525,6 +535,37 @@ unsafe fn scan_once(win: &WindowInfo) -> Result<Frame> {
                 UIA_SliderControlTypeId,
             ]
             .contains(&kind);
+        let huge_container = b.w > win.bounds.w * 0.92 && b.h > win.bounds.h * 0.45;
+        let is_data_item = kind == UIA_DataItemControlTypeId
+            && b.w >= 12.
+            && b.h >= 12.
+            && !huge_container;
+        let is_container_kind = [
+            UIA_DocumentControlTypeId,
+            UIA_WindowControlTypeId,
+            UIA_PaneControlTypeId,
+            UIA_ScrollBarControlTypeId,
+            UIA_TableControlTypeId,
+            UIA_DataGridControlTypeId,
+            UIA_ListControlTypeId,
+            UIA_ToolBarControlTypeId,
+            UIA_MenuBarControlTypeId,
+            UIA_TitleBarControlTypeId,
+        ]
+        .contains(&kind);
+        let generic_clickable = !known_interactive
+            && !is_data_item
+            && !is_container_kind
+            && !huge_container
+            && b.w >= 16.
+            && b.h >= 16.
+            && (cached_bool(e, UIA_IsInvokePatternAvailablePropertyId)
+                || cached_bool(e, UIA_IsSelectionItemPatternAvailablePropertyId)
+                || ([UIA_GroupControlTypeId, UIA_CustomControlTypeId].contains(&kind)
+                    && e.CachedIsKeyboardFocusable().is_ok_and(|v| v.as_bool())
+                    && b.h <= 180.
+                    && b.w < win.bounds.w * 0.88));
+        let interactive = known_interactive || is_data_item || generic_clickable;
         if interactive
             && b.valid()
             && win.bounds.contains(b.center())
@@ -541,6 +582,10 @@ unsafe fn scan_once(win: &WindowInfo) -> Result<Frame> {
                 "link"
             } else if kind == UIA_TabItemControlTypeId {
                 "tab"
+            } else if is_data_item {
+                "row"
+            } else if generic_clickable {
+                "item"
             } else {
                 "button"
             };
@@ -562,6 +607,7 @@ unsafe fn scan_once(win: &WindowInfo) -> Result<Frame> {
             });
         }
     }
+    rules::label_unnamed_targets(&mut f.targets, &f.spans);
     if partial {
         // Every UIA element above was already checked for passwords and overflow
         // elements were checked for untrusted instructions.
@@ -770,13 +816,19 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 unsafe extern "system" fn pointer(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code >= 0 && (*(l.0 as *const MSLLHOOKSTRUCT)).dwExtraInfo != TAG {
         if let Some(k) = LOCK.get() {
-            // The cursor has not moved yet when the hook runs.
-            let at = (*(l.0 as *const MSLLHOOKSTRUCT)).pt;
-            let mut from = POINT::default();
-            if w.0 as u32 == WM_MOUSEMOVE && GetCursorPos(&mut from).is_ok() {
-                k.pointer((at.x - from.x) as f64, (at.y - from.y) as f64);
-            } else {
-                k.event(false);
+            match rules::pointer_hook_action(w.0 as u32) {
+                rules::PointerHookAction::Move => {
+                    // The cursor has not moved yet when the hook runs.
+                    let at = (*(l.0 as *const MSLLHOOKSTRUCT)).pt;
+                    let mut from = POINT::default();
+                    if GetCursorPos(&mut from).is_ok() {
+                        let dpi = ::windows::Win32::UI::HiDpi::GetDpiForSystem();
+                        let (dx, dy) = rules::scale_pointer_delta(at.x - from.x, at.y - from.y, dpi);
+                        k.pointer(dx, dy);
+                    }
+                }
+                rules::PointerHookAction::Takeover => k.event(false),
+                rules::PointerHookAction::Ignore => {}
             }
         }
     }

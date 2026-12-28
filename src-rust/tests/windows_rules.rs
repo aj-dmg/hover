@@ -545,3 +545,106 @@ fn center_and_move_display_rects_fit_within_target_work_area() {
     assert_eq!(move_to_display_rect(work, oversized), Some(work));
     assert!(center_rect(Rect::default(), small).is_none());
 }
+
+#[test]
+fn pointer_hook_ignores_button_releases_and_scales_hidpi_deltas() {
+    assert_eq!(pointer_hook_action(0x0200), PointerHookAction::Move);
+    for down in [0x0201, 0x0204, 0x0207, 0x020B, 0x020A, 0x020E] {
+        assert_eq!(pointer_hook_action(down), PointerHookAction::Takeover);
+    }
+    for up in [0x0202, 0x0205, 0x0208, 0x020C] {
+        assert_eq!(pointer_hook_action(up), PointerHookAction::Ignore);
+    }
+
+    assert_eq!(scale_pointer_delta(6, -3, 96), (6.0, -3.0));
+    assert_eq!(scale_pointer_delta(6, -3, 192), (3.0, -1.5));
+    let (dx, dy) = scale_pointer_delta(9, 6, 144);
+    assert!((dx - 6.0).abs() < 1e-6 && (dy - 4.0).abs() < 1e-6);
+}
+
+#[test]
+fn unnamed_row_targets_inherit_child_text_spans_and_drop_empty_wrappers() {
+    let row_rect = Rect {
+        x: 10.,
+        y: 100.,
+        w: 320.,
+        h: 64.,
+    };
+    let empty_rect = Rect {
+        x: 10.,
+        y: 200.,
+        w: 320.,
+        h: 64.,
+    };
+    let mut targets = vec![
+        model::Target {
+            role: "row".into(),
+            label: String::new(),
+            rect: row_rect,
+            ..Default::default()
+        },
+        model::Target {
+            role: "item".into(),
+            label: String::new(),
+            rect: empty_rect,
+            ..Default::default()
+        },
+        model::Target {
+            role: "button".into(),
+            label: "Send".into(),
+            rect: Rect {
+                x: 400.,
+                y: 500.,
+                w: 80.,
+                h: 32.,
+            },
+            ..Default::default()
+        },
+        model::Target {
+            role: "textbox".into(),
+            label: "Text field".into(),
+            editable: true,
+            rect: Rect {
+                x: 100.,
+                y: 500.,
+                w: 280.,
+                h: 32.,
+            },
+            ..Default::default()
+        },
+    ];
+    let spans = vec![
+        model::Span {
+            text: "12:15 PM".into(),
+            rect: Rect {
+                x: 240.,
+                y: 108.,
+                w: 70.,
+                h: 18.,
+            },
+        },
+        model::Span {
+            text: "Kind Patches".into(),
+            rect: Rect {
+                x: 60.,
+                y: 108.,
+                w: 140.,
+                h: 18.,
+            },
+        },
+        model::Span {
+            text: "Outside row".into(),
+            rect: Rect {
+                x: 60.,
+                y: 400.,
+                w: 100.,
+                h: 18.,
+            },
+        },
+    ];
+    label_unnamed_targets(&mut targets, &spans);
+    assert_eq!(targets.len(), 3);
+    assert_eq!(targets[0].label, "Kind Patches · 12:15 PM");
+    assert_eq!(targets[1].label, "Send");
+    assert_eq!(targets[2].label, "Text field");
+}

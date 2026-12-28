@@ -639,3 +639,70 @@ pub fn center_rect(work: Rect, visible: Rect) -> Option<Rect> {
 pub fn move_to_display_rect(target_work: Rect, visible: Rect) -> Option<Rect> {
     center_rect(target_work, visible)
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerHookAction {
+    Move,
+    Takeover,
+    Ignore,
+}
+
+/// Classify a low-level Win32 mouse hook message. Button releases (`*BUTTONUP`)
+/// are ignored so letting go after clicking Send or Resume does not pause Hover.
+pub fn pointer_hook_action(msg: u32) -> PointerHookAction {
+    match msg {
+        0x0200 => PointerHookAction::Move, // WM_MOUSEMOVE
+        0x0201 | 0x0204 | 0x0207 | 0x020B | 0x020A | 0x020E => PointerHookAction::Takeover, // *BUTTONDOWN, WM_MOUSE*WHEEL
+        _ => PointerHookAction::Ignore,
+    }
+}
+
+/// Convert physical Win32 pointer movement into 96-DPI logical units so HiDPI
+/// micro-tremors match the macOS takeover threshold.
+pub fn scale_pointer_delta(dx: i32, dy: i32, dpi: u32) -> (f64, f64) {
+    let scale = (dpi.max(96) as f64) / 96.0;
+    (dx as f64 / scale, dy as f64 / scale)
+}
+
+/// Fill empty labels on non-editable targets (such as ARIA grid rows/items in
+/// WhatsApp Web or Slack) from child text spans inside the target rectangle,
+/// then drop empty wrapper `"row"` / `"item"` targets.
+pub fn label_unnamed_targets(
+    targets: &mut Vec<crate::model::Target>,
+    spans: &[crate::model::Span],
+) {
+    for t in targets.iter_mut() {
+        if t.editable || !t.label.trim().is_empty() {
+            continue;
+        }
+        let mut inside: Vec<(f64, f64, &str)> = spans
+            .iter()
+            .filter_map(|s| {
+                let text = s.text.trim();
+                if text.is_empty() || !s.rect.valid() || !t.rect.contains(s.rect.center()) {
+                    return None;
+                }
+                let (cx, cy) = s.rect.center();
+                Some((cy, cx, text))
+            })
+            .collect();
+        inside.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        let mut picked: Vec<&str> = Vec::with_capacity(3);
+        for (_, _, text) in inside {
+            if !picked.contains(&text) {
+                picked.push(text);
+                if picked.len() >= 3 {
+                    break;
+                }
+            }
+        }
+        if !picked.is_empty() {
+            t.label = crate::model::short(&picked.join(" · "), 140);
+        }
+    }
+    targets.retain(|t| {
+        t.editable
+            || !t.label.trim().is_empty()
+            || !matches!(t.role.as_str(), "row" | "item")
+    });
+}
