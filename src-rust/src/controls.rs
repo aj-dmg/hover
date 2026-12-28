@@ -60,13 +60,13 @@ pub fn system_command(input: &str) -> bool {
 /// `dark mode off` or `toggle dark mode`. People phrase these many ways. The
 /// adapter should not have to know them all.
 pub fn system_canonical(input: &str) -> Option<String> {
-    static SOUND: &str = r"(?:the |my )?(?:volume|sound|audio)";
+    static SOUND: &str = r"(?:the |my )?(?:system )?(?:volume|sound|audio)";
     static BIT: &str = r"(?: (?:a )?(?:bit|little|little bit|touch|notch|tad))?";
     static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         let rule = |pattern: String, name: &'static str| (Regex::new(&pattern).unwrap(), name);
         vec![
-            rule(r"^mute(?: (?:the |my )?(?:volume|sound|audio|mac|computer|speakers?))?$".into(), "mute"),
-            rule(r"^unmute(?: (?:the |my )?(?:volume|sound|audio|mac|computer|speakers?))?$".into(), "unmute"),
+            rule(r"^mute(?: (?:the |my )?(?:system )?(?:volume|sound|audio|mac|computer|pc|speakers?))?$".into(), "mute"),
+            rule(r"^unmute(?: (?:the |my )?(?:system )?(?:volume|sound|audio|mac|computer|pc|speakers?))?$".into(), "unmute"),
             rule(format!(r"^(?:(?:turn|crank|bring|bump|push) {SOUND} up|(?:turn|crank|bump|push) up {SOUND}|(?:raise|increase) {SOUND}|volume up|louder|make it louder){BIT}$"), "volume up"),
             rule(format!(r"^(?:(?:turn|bring|take) {SOUND} down|turn down {SOUND}|(?:lower|decrease|reduce) {SOUND}|volume down|quieter|make it quieter){BIT}$"), "volume down"),
             rule(r"^(?:dark mode(?: on)?|(?:enable|turn on|switch to|use|go to) (?:the )?dark mode)$".into(), "dark mode on"),
@@ -80,7 +80,7 @@ pub fn system_canonical(input: &str) -> Option<String> {
         ]
     });
     static LEVEL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:(?:set|put|change|turn) )?(?:the |my )?(?:volume|sound)(?: (?:to|at))? ([0-9]{1,3})(?: ?%| percent)?$").unwrap()
+        Regex::new(r"^(?:(?:set|put|change|turn) )?(?:the |my )?(?:system )?(?:volume|sound|audio)(?: (?:to|at))? ([0-9]{1,3})(?: ?%| percent)?$").unwrap()
     });
     let text = crate::utterance::tail(command(input)).to_lowercase();
     if let Some(level) = LEVEL.captures(&text) {
