@@ -77,6 +77,11 @@ pub fn system_canonical(input: &str) -> Option<String> {
             rule(r"^(?:switch|switching|go|going) back to light (?:mode|theme)(?: please it['’]s too dark(?: for me)?)?$".into(),"dark mode off"),
             rule(r"^(?:switch|switching|go|going) back to dark (?:mode|theme)$".into(),"dark mode on"),
             rule(r"^toggle (?:the )?(?:dark mode|appearance)$".into(), "toggle dark mode"),
+            rule(r"^(?:play ?/? ?pause|(?:pause|resume|play) (?:the )?(?:music|media|song|track|audio|video|playback)|toggle (?:music|media|playback))$".into(), "media play pause"),
+            rule(r"^(?:next|skip) (?:the )?(?:track|song)$".into(), "media next"),
+            rule(r"^(?:previous|prev|last) (?:the )?(?:track|song)$".into(), "media previous"),
+            rule(r"^(?:(?:switch|go) to )?(?:the )?(?:next|right) (?:virtual )?desktop$|^desktop right$".into(), "desktop next"),
+            rule(r"^(?:(?:switch|go) to )?(?:the )?(?:previous|prev|left) (?:virtual )?desktop$|^desktop left$".into(), "desktop previous"),
         ]
     });
     static LEVEL: LazyLock<Regex> = LazyLock::new(|| {
@@ -229,6 +234,73 @@ pub fn direct_shortcut(input: &str) -> Option<DirectShortcut> {
             label: "Pressed Escape",
             browser_only: false,
         }),
+        "zoom in" | "zoom in a bit" | "zoom in more" => Some(DirectShortcut::Key {
+            key: "zoom_in",
+            label: "Zoomed in",
+            browser_only: false,
+        }),
+        "zoom out" | "zoom out a bit" | "zoom out more" => Some(DirectShortcut::Key {
+            key: "zoom_out",
+            label: "Zoomed out",
+            browser_only: false,
+        }),
+        "reset zoom" | "zoom reset" | "normal zoom" | "zoom 100" | "zoom to 100" => {
+            Some(DirectShortcut::Key {
+                key: "zoom_reset",
+                label: "Reset zoom",
+                browser_only: false,
+            })
+        }
+        "scroll to top" | "scroll to the top" | "go to top" | "top of page"
+        | "top of the page" => Some(DirectShortcut::Key {
+            key: "scroll_top",
+            label: "Scrolled to the top",
+            browser_only: false,
+        }),
+        "scroll to bottom" | "scroll to the bottom" | "go to bottom" | "bottom of page"
+        | "bottom of the page" => Some(DirectShortcut::Key {
+            key: "scroll_bottom",
+            label: "Scrolled to the bottom",
+            browser_only: false,
+        }),
+        "undo" | "undo that" | "undo last action" => Some(DirectShortcut::Key {
+            key: "undo",
+            label: "Undid the last action",
+            browser_only: false,
+        }),
+        "redo" | "redo that" => Some(DirectShortcut::Key {
+            key: "redo",
+            label: "Redid the last action",
+            browser_only: false,
+        }),
+        "copy" | "copy that" | "copy selection" => Some(DirectShortcut::Key {
+            key: "copy",
+            label: "Copied selection",
+            browser_only: false,
+        }),
+        "select all" => Some(DirectShortcut::Key {
+            key: "select_all",
+            label: "Selected all",
+            browser_only: false,
+        }),
+        "reopen tab" | "reopen closed tab" | "reopen last tab" | "reopen the closed tab"
+        | "undo close tab" => Some(DirectShortcut::Key {
+            key: "reopen_tab",
+            label: "Reopened the last closed tab",
+            browser_only: true,
+        }),
+        "find on page" | "open find" => Some(DirectShortcut::Key {
+            key: "find",
+            label: "Opened find",
+            browser_only: false,
+        }),
+        "focus address bar" | "go to address bar" | "select address bar" => {
+            Some(DirectShortcut::Key {
+                key: "address_bar",
+                label: "Focused the address bar",
+                browser_only: true,
+            })
+        }
         _ => None,
     }
 }
@@ -642,5 +714,38 @@ mod procedure_tests {
             Control::from_request("this picture's too dark, can you brighten it up a bit?"),
             Some(Control::ColorGrade { delta: 14, .. })
         ));
+        for (cmd, expected) in [
+            ("pause the music", "media play pause"),
+            ("play/pause", "media play pause"),
+            ("skip the song", "media next"),
+            ("previous track", "media previous"),
+            ("switch to next desktop", "desktop next"),
+            ("desktop left", "desktop previous"),
+        ] {
+            assert_eq!(system_canonical(cmd).as_deref(), Some(expected), "{cmd}");
+        }
+        for (cmd, expected_key, browser_only) in [
+            ("zoom in", "zoom_in", false),
+            ("zoom out a bit", "zoom_out", false),
+            ("reset zoom", "zoom_reset", false),
+            ("scroll to top", "scroll_top", false),
+            ("scroll to the bottom", "scroll_bottom", false),
+            ("undo that", "undo", false),
+            ("redo", "redo", false),
+            ("copy selection", "copy", false),
+            ("select all", "select_all", false),
+            ("reopen closed tab", "reopen_tab", true),
+            ("find on page", "find", false),
+            ("focus address bar", "address_bar", true),
+        ] {
+            assert!(
+                matches!(
+                    direct_shortcut(cmd),
+                    Some(DirectShortcut::Key { key, browser_only: b, .. })
+                        if key == expected_key && b == browser_only
+                ),
+                "{cmd}"
+            );
+        }
     }
 }

@@ -17,8 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::{Child, Command},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, ChildStdout, Command},
     time::timeout,
 };
 
@@ -594,27 +594,174 @@ fn stream_error(out: &str) -> Option<String> {
         .find(|m| m["type"] == "result" && m["is_error"] == true)
         .map(|m| format!("{} {}", m["result"], m["errors"]))
 }
-/// Extract the final response text from `agy --output-format json --print`.
-fn parse_agy_print_response(out: &str) -> Result<String> {
-    let parsed = out
-        .lines()
-        .rev()
-        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
-        .find(|v| v.get("response").is_some() || v.get("status").is_some())
-        .or_else(|| serde_json::from_str::<Value>(out.trim()).ok());
-    if let Some(v) = parsed {
-        if let Some(status) = v["status"].as_str() {
-            ensure!(
-                status.eq_ignore_ascii_case("SUCCESS"),
-                "Antigravity CLI request failed ({status}). Check your sign-in and quota."
-            );
+/// Extract the final answer from one `agy --input-format stream-json --output-format stream-json`
+/// `{"event":"result","result":{"status":"SUCCESS","response":"..."}}` message.
+fn parse_agy_stream_result(v: &Value) -> Result<String> {
+    let result = v.get("result").context("Missing Antigravity stream result")?;
+    if let Some(status) = result["status"].as_str() {
+        ensure!(
+            status.eq_ignore_ascii_case("SUCCESS"),
+            "Antigravity CLI request failed ({status}). Check your sign-in and quota."
+        );
+    }
+    let text = result["response"]
+        .as_str()
+        .context("No Antigravity response")?;
+    Ok(text.trim().to_owned())
+}
+
+struct AgyWorker {
+    model: String,
+    work: tempfile::TempDir,
+    _tree: ProcessTree,
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    turns: u32,
+    last_used: Instant,
+}
+
+impl AgyWorker {
+    fn reusable(&self, model: &str) -> bool {
+        self.model == model
+            && self.turns < 12
+            && self.last_used.elapsed() < Duration::from_secs(600)
+    }
+    fn alive(&mut self) -> bool {
+        self.child.try_wait().ok().flatten().is_none()
+    }
+    fn spawn(account: &accounts::Account, k: &Keys, p: &Prefs) -> Result<Self> {
+        let work = tempfile::tempdir()?;
+        let mut c = account.command(k)?;
+        c.current_dir(work.path());
+        c.args([
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--disable-slash-commands",
+            "--sandbox",
+        ]);
+        if !p.agy_model.is_empty() {
+            c.args(["--model", &p.agy_model]);
         }
-        if let Some(text) = v["response"].as_str() {
-            return Ok(text.trim().to_owned());
+        let (mut child, tree) = spawn_tree(&mut c).context("Could not launch Antigravity CLI")?;
+        let stdin = child.stdin.take().context("Missing Antigravity CLI stdin")?;
+        let stdout = BufReader::new(
+            child
+                .stdout
+                .take()
+                .context("Missing Antigravity CLI stdout")?,
+        );
+        Ok(Self {
+            model: p.agy_model.clone(),
+            work,
+            _tree: tree,
+            child,
+            stdin,
+            stdout,
+            turns: 0,
+            last_used: Instant::now(),
+        })
+    }
+    async fn ask(&mut self, prompt: &str, image: Option<&str>, secs: u64) -> Result<String> {
+        let mut temp_image: Option<PathBuf> = None;
+        let turn_prompt = if let Some(data) = image.filter(|s| !s.is_empty()) {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            let path = self.work.path().join(format!("turn_{}.jpg", self.turns));
+            std::fs::write(&path, STANDARD.decode(data)?)?;
+            let shown = path.display().to_string();
+            temp_image = Some(path);
+            format!("Inspect the screenshot file at {shown} before answering.\n\n{prompt}")
+        } else {
+            prompt.to_owned()
+        };
+        let payload = format!(
+            "{}\n",
+            json!({"event":"user","message":{"content":turn_prompt}})
+        );
+        let outcome = timeout(Duration::from_secs(secs), async {
+            self.stdin
+                .write_all(payload.as_bytes())
+                .await
+                .context("Antigravity worker closed stdin")?;
+            self.stdin
+                .flush()
+                .await
+                .context("Antigravity worker flush failed")?;
+            let mut line = String::new();
+            let mut total_bytes = 0usize;
+            loop {
+                line.clear();
+                let n = self
+                    .stdout
+                    .read_line(&mut line)
+                    .await
+                    .context("Antigravity worker read failed")?;
+                ensure!(n > 0, "Antigravity worker exited before replying");
+                total_bytes += n;
+                ensure!(total_bytes <= 4_194_304, "CLI response is too large");
+                if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
+                    if v["event"] == "result" {
+                        return parse_agy_stream_result(&v);
+                    }
+                }
+            }
+        })
+        .await
+        .context("CLI timed out")?;
+        if let Some(path) = temp_image {
+            let _ = std::fs::remove_file(path);
+        }
+        self.turns += 1;
+        self.last_used = Instant::now();
+        outcome
+    }
+}
+
+static AGY_WORKER: std::sync::OnceLock<tokio::sync::Mutex<Option<AgyWorker>>> =
+    std::sync::OnceLock::new();
+
+async fn run_agy_persistent(
+    account: &accounts::Account,
+    k: &Keys,
+    p: &Prefs,
+    prompt: &str,
+    image: Option<&str>,
+    secs: u64,
+) -> Result<String> {
+    let lock = AGY_WORKER.get_or_init(|| tokio::sync::Mutex::new(None));
+    let mut slot = lock.lock().await;
+    let mut reused = false;
+    if let Some(worker) = slot.as_mut() {
+        if worker.reusable(&p.agy_model) && worker.alive() {
+            reused = true;
+        } else {
+            *slot = None;
         }
     }
-    bail!("No Antigravity response")
+    if slot.is_none() {
+        *slot = Some(AgyWorker::spawn(account, k, p)?);
+    }
+    let first = slot.as_mut().unwrap().ask(prompt, image, secs).await;
+    match first {
+        Ok(text) => Ok(text),
+        Err(err) => {
+            *slot = None;
+            if reused {
+                let mut fresh = AgyWorker::spawn(account, k, p)?;
+                let second = fresh.ask(prompt, image, secs).await;
+                if second.is_ok() {
+                    *slot = Some(fresh);
+                }
+                second
+            } else {
+                Err(err)
+            }
+        }
+    }
 }
+
 /// Extract the final answer from `cursor-agent --print --output-format json`,
 /// which prints one `{"type":"result","is_error":false,"result":"..."}` line.
 fn parse_grok_print_response(out: &str) -> Result<String> {
@@ -802,25 +949,14 @@ async fn subscription(
         }
         c.arg("-");
     } else if name == "agy" {
-        c.args([
-            "--output-format",
-            "json",
-            "--disable-slash-commands",
-            "--sandbox",
-        ]);
-        if !p.agy_model.is_empty() {
-            c.args(["--model", &p.agy_model]);
-        }
-        c.arg(format!("--print={prompt}"));
-        let out = match model_pipe(c, "", secs).await {
-            Ok(out) => out,
+        return match run_agy_persistent(&account, k, p, prompt, image, secs).await {
+            Ok(out) => Ok(out),
             Err(err) => {
                 accounts::clear_auth_cache();
                 account.authorize(k).await?;
-                return Err(err);
+                Err(err)
             }
         };
-        return parse_agy_print_response(&out);
     } else if name == "grok" {
         // Ask mode is read-only: no edits and no shell. The prompt goes in on
         // stdin, so it never shows in the process list. `--trust` only covers
@@ -840,7 +976,16 @@ async fn subscription(
         if !p.grok_model.is_empty() {
             c.args(["--model", &p.grok_model]);
         }
-        let out = match model_pipe(c, prompt, secs).await {
+        let grok_prompt = if let Some(data) = image.filter(|s| !s.is_empty()) {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            std::fs::write(work.path().join("context.jpg"), STANDARD.decode(data)?)?;
+            format!(
+                "Inspect the screenshot file at context.jpg in the current directory before answering.\n\n{prompt}"
+            )
+        } else {
+            prompt.to_owned()
+        };
+        let out = match model_pipe(c, &grok_prompt, secs).await {
             Ok(out) => out,
             Err(err) => {
                 accounts::clear_auth_cache();
@@ -915,6 +1060,72 @@ pub async fn generate(
     structured: bool,
 ) -> Result<String> {
     generate_with(http, k, p, instructions, image, structured, None).await
+}
+
+/// Fast direct-vision call for on-demand Voice `inspect_screen`, avoiding a
+/// cold CLI spawn when Google API credentials and pixels are available.
+pub async fn fast_vision(
+    http: &Client,
+    k: &Keys,
+    p: &Prefs,
+    instructions: &str,
+    image: &str,
+) -> Result<String> {
+    ensure!(!p.local_only, "Local-only mode disables cloud vision");
+    ensure!(p.pixels && !image.is_empty(), "No window image available");
+    let text = k.redactor.clean(instructions);
+    ensure!(text == instructions, "Screen text contained redacted content");
+    let key = k.need("google")?;
+    let started = Instant::now();
+    let model = "gemini-4-carbon";
+    let body = json!({
+        "contents": [{
+            "parts": [
+                {"text": text},
+                {"inlineData": {"mimeType": "image/jpeg", "data": image}}
+            ]
+        }],
+        "generationConfig": {"thinkingConfig": {"thinkingLevel": "LOW"}}
+    });
+    let output = async {
+        let v = request(
+            http.post(format!("{}/models/{model}:generateContent", base()))
+                .header("x-goog-api-key", key)
+                .timeout(Duration::from_secs(25))
+                .json(&body),
+            model,
+        )
+        .await?;
+        let candidate = &v["candidates"][0];
+        ensure!(
+            candidate["finishReason"].is_null() || candidate["finishReason"] == "STOP",
+            "The model stopped before answering"
+        );
+        let reply: String = candidate["content"]["parts"]
+            .as_array()
+            .context("No model response")?
+            .iter()
+            .filter(|s| s["thought"] != true)
+            .filter_map(|s| s["text"].as_str())
+            .collect();
+        Ok::<String, anyhow::Error>(reply)
+    }
+    .await;
+    crate::trace::record(
+        "executor",
+        "fast_vision",
+        started.elapsed().as_secs_f64() * 1000.,
+        0,
+        0.,
+        if output.is_err() { "failed" } else { "" },
+    );
+    let output = output?;
+    let answer = output.rsplit("</think>").next().unwrap_or("").trim();
+    ensure!(
+        !answer.is_empty() && answer.len() < 100_000,
+        "The model returned no usable text"
+    );
+    Ok(k.redactor.clean(answer))
 }
 /// How long the agent loop waits for one step. A local model may first have to
 /// load, and a subscription CLI has to start and check its sign-in.
@@ -2075,6 +2286,24 @@ mod workflow_prompt_tests {
                 .contains("Saved workflow reference")
         );
         assert_eq!(crate::decision::routing(current)["input"], current);
+    }
+
+    #[test]
+    fn parses_agy_stream_result_messages() {
+        let ok = json!({
+            "event": "result",
+            "result": {"status": "SUCCESS", "response": "  READY \n"}
+        });
+        assert_eq!(parse_agy_stream_result(&ok).unwrap(), "READY");
+
+        let failed = json!({
+            "event": "result",
+            "result": {"status": "ERROR", "response": "", "error": "boom"}
+        });
+        assert!(parse_agy_stream_result(&failed).is_err());
+
+        let missing = json!({"event": "result"});
+        assert!(parse_agy_stream_result(&missing).is_err());
     }
 }
 /// A launcher that runs a tool as its child, the way an npm shim does.

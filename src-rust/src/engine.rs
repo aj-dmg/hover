@@ -425,6 +425,15 @@ pub trait Brain: Send + Sync {
     ) -> Result<String> {
         providers::generate(c.http, c.k, c.p, prompt, jpeg, false).await
     }
+    async fn answer_screen(
+        &self,
+        c: &Session<'_>,
+        prompt: &str,
+        jpeg: Option<&str>,
+        _prefer_fast_vision: bool,
+    ) -> Result<String> {
+        self.answer_window(c, prompt, jpeg).await
+    }
     async fn classify_post_links(&self, c: &Session<'_>, prompt: &str) -> Result<String> {
         crate::trace::labelled(
             "classify links",
@@ -1238,6 +1247,33 @@ pub(crate) fn keyword_route(goal: &str) -> (Lane, bool) {
 pub struct Network;
 #[async_trait]
 impl Brain for Network {
+    async fn answer_screen(
+        &self,
+        c: &Session<'_>,
+        prompt: &str,
+        jpeg: Option<&str>,
+        prefer_fast_vision: bool,
+    ) -> Result<String> {
+        if prefer_fast_vision
+            && !c.p.local_only
+            && c.p.pixels
+            && c.k.need("google").is_ok()
+            && matches!(
+                c.p.vessel,
+                crate::settings::Vessel::Claude
+                    | crate::settings::Vessel::Codex
+                    | crate::settings::Vessel::Agy
+                    | crate::settings::Vessel::Grok
+            )
+        {
+            if let Some(img) = jpeg.filter(|s| !s.is_empty()) {
+                if let Ok(answer) = providers::fast_vision(c.http, c.k, c.p, prompt, img).await {
+                    return Ok(answer);
+                }
+            }
+        }
+        self.answer_window(c, prompt, jpeg).await
+    }
     async fn understand(
         &self,
         c: &Session<'_>,
@@ -2199,7 +2235,7 @@ impl Runtime {
         };
         let answer = self
             .brain
-            .answer_window(&context, &prompt, Some(&f.jpeg))
+            .answer_screen(&context, &prompt, Some(&f.jpeg), run.is_none())
             .await
             .context(model_failure)?;
         let mut result = json!({"answer":k.redactor.display(&answer)});

@@ -1961,6 +1961,49 @@ impl DesktopDriver for Native {
                     Ok(Some("Switched to light mode.".into()))
                 }
             }
+            WinSystemCmd::MediaPlayPause => {
+                send(&[
+                    key(VK_MEDIA_PLAY_PAUSE, 0, false),
+                    key(VK_MEDIA_PLAY_PAUSE, 0, true),
+                ])?;
+                Ok(Some("Toggled media playback.".into()))
+            }
+            WinSystemCmd::MediaNext => {
+                send(&[
+                    key(VK_MEDIA_NEXT_TRACK, 0, false),
+                    key(VK_MEDIA_NEXT_TRACK, 0, true),
+                ])?;
+                Ok(Some("Skipped to the next track.".into()))
+            }
+            WinSystemCmd::MediaPrevious => {
+                send(&[
+                    key(VK_MEDIA_PREV_TRACK, 0, false),
+                    key(VK_MEDIA_PREV_TRACK, 0, true),
+                ])?;
+                Ok(Some("Went to the previous track.".into()))
+            }
+            WinSystemCmd::DesktopNext => {
+                send(&[
+                    key(VK_LWIN, 0, false),
+                    key(VK_CONTROL, 0, false),
+                    key(VK_RIGHT, 0, false),
+                    key(VK_RIGHT, 0, true),
+                    key(VK_CONTROL, 0, true),
+                    key(VK_LWIN, 0, true),
+                ])?;
+                Ok(Some("Switched to the next desktop.".into()))
+            }
+            WinSystemCmd::DesktopPrevious => {
+                send(&[
+                    key(VK_LWIN, 0, false),
+                    key(VK_CONTROL, 0, false),
+                    key(VK_LEFT, 0, false),
+                    key(VK_LEFT, 0, true),
+                    key(VK_CONTROL, 0, true),
+                    key(VK_LWIN, 0, true),
+                ])?;
+                Ok(Some("Switched to the previous desktop.".into()))
+            }
         }
     }
     fn dispatch(&self, w: &WindowInfo, a: &Action, l: &Interlock, t: u64) -> Result<()> {
@@ -2183,15 +2226,22 @@ impl DesktopDriver for Native {
                     "select_all" => (VK_A, true, false, false),
                     "save" => (VK_S, true, false, false),
                     "undo" => (VK_Z, true, false, false),
+                    "redo" => (VK_Y, true, false, false),
                     "find" => (VK_F, true, false, false),
                     "address_bar" => (VK_L, true, false, false),
                     "new_tab" => (VK_T, true, false, false),
+                    "reopen_tab" => (VK_T, true, false, true),
                     "close_tab" => (VK_W, true, false, false),
                     "next_tab" => (VK_TAB, true, false, false),
                     "previous_tab" => (VK_TAB, true, false, true),
                     "move_tab_left" => (VK_PRIOR, true, false, true),
                     "move_tab_right" => (VK_NEXT, true, false, true),
                     "reload" => (VK_R, true, false, false),
+                    "zoom_in" => (VK_OEM_PLUS, true, false, false),
+                    "zoom_out" => (VK_OEM_MINUS, true, false, false),
+                    "zoom_reset" => (VK_0, true, false, false),
+                    "scroll_top" => (VK_HOME, true, false, false),
+                    "scroll_bottom" => (VK_END, true, false, false),
                     "back" => (VK_LEFT, false, true, false),
                     "forward" => (VK_RIGHT, false, true, false),
                     "tab" => (VK_TAB, false, false, false),
@@ -2336,6 +2386,11 @@ enum WinSystemCmd {
     VolumeDelta(f32),
     VolumeLevel(u32),
     DarkMode(Option<bool>),
+    MediaPlayPause,
+    MediaNext,
+    MediaPrevious,
+    DesktopNext,
+    DesktopPrevious,
 }
 
 fn parse_windows_system_command(raw: &str) -> Option<WinSystemCmd> {
@@ -2408,6 +2463,24 @@ fn parse_windows_system_command(raw: &str) -> Option<WinSystemCmd> {
         "toggle dark mode" | "toggle appearance" | "switch dark mode"
     ) {
         return Some(WinSystemCmd::DarkMode(None));
+    }
+    if matches!(clean.as_str(), "media play pause" | "play pause") {
+        return Some(WinSystemCmd::MediaPlayPause);
+    }
+    if matches!(clean.as_str(), "media next" | "next track" | "skip track") {
+        return Some(WinSystemCmd::MediaNext);
+    }
+    if matches!(
+        clean.as_str(),
+        "media previous" | "previous track" | "prev track"
+    ) {
+        return Some(WinSystemCmd::MediaPrevious);
+    }
+    if matches!(clean.as_str(), "desktop next" | "next desktop") {
+        return Some(WinSystemCmd::DesktopNext);
+    }
+    if matches!(clean.as_str(), "desktop previous" | "previous desktop") {
+        return Some(WinSystemCmd::DesktopPrevious);
     }
     None
 }
@@ -2563,6 +2636,26 @@ mod system_command_tests {
         assert_eq!(
             parse_windows_system_command("toggle dark mode"),
             Some(WinSystemCmd::DarkMode(None))
+        );
+        assert_eq!(
+            parse_windows_system_command("media play pause"),
+            Some(WinSystemCmd::MediaPlayPause)
+        );
+        assert_eq!(
+            parse_windows_system_command("media next"),
+            Some(WinSystemCmd::MediaNext)
+        );
+        assert_eq!(
+            parse_windows_system_command("media previous"),
+            Some(WinSystemCmd::MediaPrevious)
+        );
+        assert_eq!(
+            parse_windows_system_command("desktop next"),
+            Some(WinSystemCmd::DesktopNext)
+        );
+        assert_eq!(
+            parse_windows_system_command("desktop previous"),
+            Some(WinSystemCmd::DesktopPrevious)
         );
         assert_eq!(parse_windows_system_command("open notepad"), None);
     }
