@@ -970,3 +970,124 @@ fn mask_bgra_rects_blacks_out_only_overlay_region() {
     assert_eq!(at(2, 3), [0, 0, 0, 255]);
     assert_eq!(at(3, 3), [200, 200, 200, 200]);
 }
+
+#[test]
+fn prefer_cursor_free_uia_click_allows_native_controls_and_skips_web_documents() {
+    for role in ["tab", "button", "menuitem", "checkbox", "radio"] {
+        assert!(
+            prefer_cursor_free_uia_click(role, false, false, false),
+            "{role} outside web doc should allow cursor-free UIA click"
+        );
+        assert!(
+            !prefer_cursor_free_uia_click(role, false, false, true),
+            "{role} inside web doc must fall back to pointer click"
+        );
+        assert!(
+            !prefer_cursor_free_uia_click(role, true, false, false),
+            "editable {role} must fall back to pointer click"
+        );
+        assert!(
+            !prefer_cursor_free_uia_click(role, false, true, false),
+            "protected {role} must never cursor-free invoke"
+        );
+    }
+    for role in ["row", "item", "link", "textbox", "notepad-editor", "document-editor"] {
+        assert!(
+            !prefer_cursor_free_uia_click(role, false, false, false),
+            "{role} must use real pointer click"
+        );
+    }
+}
+
+#[test]
+fn vertical_tab_container_matches_edge_vivaldi_and_zen_tab_lists() {
+    for name in [
+        "Tabs",
+        "Tab strip",
+        "Tab bar",
+        "Vertical tabs",
+        "Open tabs",
+        "Edge Vertical Tab List",
+    ] {
+        assert!(is_vertical_tab_container(name), "should match {name}");
+    }
+    for rejected in [
+        "",
+        "Bookmarks",
+        "Address and search bar",
+        "Table of contents",
+        "Table list",
+    ] {
+        assert!(!is_vertical_tab_container(rejected), "should reject {rejected}");
+    }
+}
+
+#[test]
+fn electron_nested_list_and_button_wrappers_collapse_cleanly() {
+    let channel_rect = Rect {
+        x: 12.,
+        y: 180.,
+        w: 220.,
+        h: 32.,
+    };
+    let inner_rect = Rect {
+        x: 16.,
+        y: 182.,
+        w: 212.,
+        h: 28.,
+    };
+    let sibling_rect = Rect {
+        x: 12.,
+        y: 220.,
+        w: 220.,
+        h: 32.,
+    };
+    // Case 1: Electron ListItem/TreeItem ("button") + inner duplicate Button with same label.
+    let mut dup_buttons = vec![
+        model::Target {
+            role: "button".into(),
+            label: "general".into(),
+            context: "Channel".into(),
+            rect: channel_rect,
+            ..Default::default()
+        },
+        model::Target {
+            role: "button".into(),
+            label: "general".into(),
+            rect: inner_rect,
+            ..Default::default()
+        },
+        model::Target {
+            role: "button".into(),
+            label: "general".into(),
+            rect: sibling_rect,
+            ..Default::default()
+        },
+    ];
+    label_unnamed_targets(&mut dup_buttons, &[]);
+    assert_eq!(dup_buttons.len(), 2);
+    assert_eq!(dup_buttons[0].rect, inner_rect);
+    assert_eq!(dup_buttons[0].context, "Channel");
+    assert_eq!(dup_buttons[1].rect, sibling_rect);
+
+    // Case 2: Slack/Discord TreeItem ("button") with verbose unread label + same-sized inner "item".
+    let mut unread_channel = vec![
+        model::Target {
+            role: "button".into(),
+            label: "general, 2 unread messages".into(),
+            rect: channel_rect,
+            ..Default::default()
+        },
+        model::Target {
+            role: "item".into(),
+            label: "general".into(),
+            rect: inner_rect,
+            ..Default::default()
+        },
+    ];
+    label_unnamed_targets(&mut unread_channel, &[]);
+    assert_eq!(unread_channel.len(), 1);
+    assert_eq!(unread_channel[0].role, "button");
+    assert_eq!(unread_channel[0].label, "general");
+    assert!(unread_channel[0].context.contains("2 unread messages"));
+}

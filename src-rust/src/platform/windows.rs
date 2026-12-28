@@ -1708,39 +1708,7 @@ impl DesktopDriver for Native {
             let api: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
             let root = api.ElementFromHandle(hwnd(win))?;
             let walker = api.ControlViewWalker()?;
-            let start = Instant::now();
-            let mut queue = std::collections::VecDeque::from([root]);
-            let mut visited = 0usize;
-            let mut tab_items = Vec::new();
-            while let Some(el) = queue.pop_front() {
-                visited += 1;
-                if visited > 480 || start.elapsed() > Duration::from_millis(280) {
-                    break;
-                }
-                let Ok(kind) = el.CurrentControlType() else {
-                    continue;
-                };
-                if kind == UIA_DocumentControlTypeId {
-                    continue;
-                }
-                if kind == UIA_TabControlTypeId {
-                    let mut child = walker.GetFirstChildElement(&el);
-                    while let Ok(item) = child {
-                        child = walker.GetNextSiblingElement(&item);
-                        if item.CurrentControlType().ok() == Some(UIA_TabItemControlTypeId) {
-                            tab_items.push(item);
-                        }
-                    }
-                    if !tab_items.is_empty() {
-                        break;
-                    }
-                }
-                let mut next = walker.GetFirstChildElement(&el);
-                while let Ok(child) = next {
-                    next = walker.GetNextSiblingElement(&child);
-                    queue.push_back(child);
-                }
-            }
+            let tab_items = collect_uia_tab_items(&walker, &root);
             if tab_items.is_empty() || tab_items.len() > 256 {
                 return Ok(None);
             }
@@ -1793,13 +1761,17 @@ impl DesktopDriver for Native {
             let _init = Apartment::open()?;
             let api: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
             let item = find_uia_tab(&api, win, tab).context("Target tab not found")?;
-            let pattern = item
-                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
-                    UIA_SelectionItemPatternId,
-                )
-                .context("Tab cannot be selected via UI Automation")?;
             ensure!(lock.live(ticket), "Stopped before switching tabs");
-            pattern.Select()?;
+            if let Ok(pattern) = item.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                UIA_SelectionItemPatternId,
+            ) {
+                pattern.Select()?;
+                return Ok(());
+            }
+            let invoke = item
+                .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                .context("Tab cannot be selected via UI Automation")?;
+            invoke.Invoke()?;
             Ok(())
         }
     }
@@ -2186,7 +2158,12 @@ impl DesktopDriver for Native {
             ])
         };
         match &a.gesture {
-            Gesture::Click => click()?,
+            Gesture::Click => {
+                check()?;
+                if !unsafe { try_cursor_free_uia_click(w, &a.target) } {
+                    click()?;
+                }
+            }
             Gesture::Double => {
                 click()?;
                 thread::sleep(Duration::from_millis(36));
@@ -2432,44 +2409,169 @@ unsafe fn uia_runtime_id(el: &IUIAutomationElement) -> Option<u64> {
     result
 }
 
-unsafe fn find_uia_close_button(
-    walker: &IUIAutomationTreeWalker,
-    tab: &IUIAutomationElement,
-) -> Option<IUIAutomationElement> {
-    let mut child = walker.GetFirstChildElement(tab);
-    let mut found = None;
-    while let Ok(el) = child {
-        child = walker.GetNextSiblingElement(&el);
-        if el.CurrentControlType().ok() != Some(UIA_ButtonControlTypeId) {
-            continue;
-        }
-        if !el.CurrentIsEnabled().is_ok_and(|b| b.as_bool()) {
-            continue;
-        }
-        let name = el.CurrentName().map(|s| s.to_string()).unwrap_or_default();
-        if matches!(name.trim(), "Close" | "Close Tab" | "Close tab") {
-            if found.is_some() {
-                return None;
+unsafe fn try_cursor_free_uia_click(w: &WindowInfo, target: &Target) -> bool {
+    if !rules::prefer_cursor_free_uia_click(&target.role, target.editable, target.protected, false)
+    {
+        return false;
+    }
+    let Ok(_com) = Apartment::open() else {
+        return false;
+    };
+    let Ok(api): ::windows::core::Result<IUIAutomation> =
+        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+    else {
+        return false;
+    };
+    let Ok(walker) = api.ControlViewWalker() else {
+        return false;
+    };
+    let (cx, cy) = target.rect.center();
+    let point = POINT {
+        x: cx.round() as i32,
+        y: cy.round() as i32,
+    };
+    let Ok(mut el) = api.ElementFromPoint(point) else {
+        return false;
+    };
+    let mut matched = None;
+    for _ in 0..5 {
+        let same_pid = el
+            .CurrentProcessId()
+            .ok()
+            .and_then(|p| u32::try_from(p).ok())
+            == Some(w.pid);
+        let enabled = el.CurrentIsEnabled().is_ok_and(|b| b.as_bool());
+        let password = el.CurrentIsPassword().is_ok_and(|b| b.as_bool());
+        if same_pid && enabled && !password {
+            let name = el.CurrentName().map(|s| s.to_string()).unwrap_or_default();
+            if let Ok(bounds) = el.CurrentBoundingRectangle().map(rect) {
+                if rules::same_control(&target.label, target.rect, &short(&name, 420), bounds) {
+                    matched = Some(el);
+                    break;
+                }
             }
-            found = Some(el);
+        }
+        let Ok(parent) = walker.GetParentElement(&el) else {
+            break;
+        };
+        el = parent;
+    }
+    let Some(control) = matched else {
+        return false;
+    };
+    let Ok(kind) = control.CurrentControlType() else {
+        return false;
+    };
+    let mut inside_web_document = kind == UIA_DocumentControlTypeId;
+    if !inside_web_document {
+        let mut cur = control.clone();
+        for _ in 0..32 {
+            let Ok(parent) = walker.GetParentElement(&cur) else {
+                break;
+            };
+            if parent.CurrentControlType().ok() == Some(UIA_DocumentControlTypeId) {
+                inside_web_document = true;
+                break;
+            }
+            cur = parent;
         }
     }
-    found
+    if !rules::prefer_cursor_free_uia_click(
+        &target.role,
+        target.editable,
+        target.protected,
+        inside_web_document,
+    ) {
+        return false;
+    }
+    if kind == UIA_TabItemControlTypeId || target.role.eq_ignore_ascii_case("tab") {
+        if let Ok(pattern) = control.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+            UIA_SelectionItemPatternId,
+        ) {
+            return pattern.Select().is_ok();
+        }
+    }
+    if kind == UIA_CheckBoxControlTypeId {
+        if let Ok(pattern) =
+            control.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+        {
+            return pattern.Toggle().is_ok();
+        }
+    }
+    if kind == UIA_RadioButtonControlTypeId {
+        if let Ok(pattern) = control.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+            UIA_SelectionItemPatternId,
+        ) {
+            return pattern.Select().is_ok();
+        }
+    }
+    if let Ok(pattern) =
+        control.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+    {
+        return pattern.Invoke().is_ok();
+    }
+    if let Ok(pattern) =
+        control.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+    {
+        return pattern.Toggle().is_ok();
+    }
+    false
 }
 
-unsafe fn find_uia_tab(
-    api: &IUIAutomation,
-    win: &WindowInfo,
-    tab_id: u64,
-) -> Option<IUIAutomationElement> {
-    let root = api.ElementFromHandle(hwnd(win)).ok()?;
-    let walker = api.ControlViewWalker().ok()?;
+unsafe fn collect_tab_descendants(
+    walker: &IUIAutomationTreeWalker,
+    container: &IUIAutomationElement,
+    allow_list_items: bool,
+    depth: usize,
+    out: &mut Vec<IUIAutomationElement>,
+) {
+    if depth == 0 || out.len() > 256 {
+        return;
+    }
+    let mut child = walker.GetFirstChildElement(container);
+    while let Ok(el) = child {
+        child = walker.GetNextSiblingElement(&el);
+        if out.len() > 256 {
+            break;
+        }
+        let Ok(kind) = el.CurrentControlType() else {
+            continue;
+        };
+        if kind == UIA_DocumentControlTypeId {
+            continue;
+        }
+        if kind == UIA_TabItemControlTypeId {
+            out.push(el);
+            continue;
+        }
+        if allow_list_items
+            && [UIA_TreeItemControlTypeId, UIA_ListItemControlTypeId].contains(&kind)
+            && el
+                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    UIA_SelectionItemPatternId,
+                )
+                .is_ok()
+        {
+            out.push(el);
+            continue;
+        }
+        if depth > 1 {
+            collect_tab_descendants(walker, &el, allow_list_items, depth - 1, out);
+        }
+    }
+}
+
+unsafe fn collect_uia_tab_items(
+    walker: &IUIAutomationTreeWalker,
+    root: &IUIAutomationElement,
+) -> Vec<IUIAutomationElement> {
     let start = Instant::now();
-    let mut queue = std::collections::VecDeque::from([root]);
+    let mut queue = std::collections::VecDeque::from([root.clone()]);
     let mut visited = 0usize;
+    let mut vertical_fallback = Vec::new();
     while let Some(el) = queue.pop_front() {
         visited += 1;
-        if visited > 480 || start.elapsed() > Duration::from_millis(280) {
+        if visited > 640 || start.elapsed() > Duration::from_millis(320) {
             break;
         }
         let Ok(kind) = el.CurrentControlType() else {
@@ -2479,21 +2581,23 @@ unsafe fn find_uia_tab(
             continue;
         }
         if kind == UIA_TabControlTypeId {
-            let mut child = walker.GetFirstChildElement(&el);
-            let mut matched = None;
-            while let Ok(item) = child {
-                child = walker.GetNextSiblingElement(&item);
-                if item.CurrentControlType().ok() == Some(UIA_TabItemControlTypeId)
-                    && uia_runtime_id(&item) == Some(tab_id)
-                {
-                    if matched.is_some() {
-                        return None;
-                    }
-                    matched = Some(item);
-                }
+            let mut items = Vec::new();
+            collect_tab_descendants(walker, &el, false, 3, &mut items);
+            if !items.is_empty() {
+                return items;
             }
-            if matched.is_some() {
-                return matched;
+        }
+        if vertical_fallback.is_empty()
+            && [
+                UIA_ListControlTypeId,
+                UIA_TreeControlTypeId,
+                UIA_PaneControlTypeId,
+            ]
+            .contains(&kind)
+        {
+            let name = el.CurrentName().map(|s| s.to_string()).unwrap_or_default();
+            if rules::is_vertical_tab_container(&name) {
+                collect_tab_descendants(walker, &el, true, 3, &mut vertical_fallback);
             }
         }
         let mut next = walker.GetFirstChildElement(&el);
@@ -2502,7 +2606,72 @@ unsafe fn find_uia_tab(
             queue.push_back(child);
         }
     }
-    None
+    vertical_fallback
+}
+
+unsafe fn find_uia_close_button(
+    walker: &IUIAutomationTreeWalker,
+    tab: &IUIAutomationElement,
+) -> Option<IUIAutomationElement> {
+    unsafe fn scan(
+        walker: &IUIAutomationTreeWalker,
+        parent: &IUIAutomationElement,
+        depth: usize,
+        found: &mut Option<IUIAutomationElement>,
+        ambiguous: &mut bool,
+    ) {
+        if depth == 0 || *ambiguous {
+            return;
+        }
+        let mut child = walker.GetFirstChildElement(parent);
+        while let Ok(el) = child {
+            child = walker.GetNextSiblingElement(&el);
+            let Ok(kind) = el.CurrentControlType() else {
+                continue;
+            };
+            if kind == UIA_ButtonControlTypeId {
+                if el.CurrentIsEnabled().is_ok_and(|b| b.as_bool()) {
+                    let name = el.CurrentName().map(|s| s.to_string()).unwrap_or_default();
+                    let trimmed = name.trim();
+                    let lower = trimmed.to_ascii_lowercase();
+                    if matches!(lower.as_str(), "close" | "close tab")
+                        || lower.starts_with("close tab ")
+                    {
+                        if found.is_some() {
+                            *ambiguous = true;
+                            return;
+                        }
+                        *found = Some(el);
+                    }
+                }
+            } else if depth > 1 {
+                scan(walker, &el, depth - 1, found, ambiguous);
+            }
+        }
+    }
+    let mut found = None;
+    let mut ambiguous = false;
+    scan(walker, tab, 2, &mut found, &mut ambiguous);
+    if ambiguous { None } else { found }
+}
+
+unsafe fn find_uia_tab(
+    api: &IUIAutomation,
+    win: &WindowInfo,
+    tab_id: u64,
+) -> Option<IUIAutomationElement> {
+    let root = api.ElementFromHandle(hwnd(win)).ok()?;
+    let walker = api.ControlViewWalker().ok()?;
+    let mut matched = None;
+    for item in collect_uia_tab_items(&walker, &root) {
+        if uia_runtime_id(&item) == Some(tab_id) {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(item);
+        }
+    }
+    matched
 }
 
 #[derive(Debug, PartialEq)]

@@ -288,7 +288,20 @@ pub fn programs(exe: &str) -> Vec<&str> {
 fn shortcut_names(exe: &str) -> Vec<&str> {
     let stem = exe.strip_suffix(".exe").unwrap_or(exe);
     match stem {
+        "chrome" => vec!["Google Chrome", "Chrome"],
+        "msedge" => vec!["Microsoft Edge", "Edge"],
+        "brave" => vec!["Brave", "Brave Browser"],
+        "firefox" => vec!["Firefox", "Mozilla Firefox"],
+        "vivaldi" => vec!["Vivaldi"],
+        "opera" => vec!["Opera Browser", "Opera"],
+        "zen" => vec!["Zen Browser", "Zen"],
         "code" => vec!["Visual Studio Code"],
+        "slack" => vec!["Slack"],
+        "discord" => vec!["Discord"],
+        "notion" => vec!["Notion"],
+        "obsidian" => vec!["Obsidian"],
+        "cursor" => vec!["Cursor"],
+        "antigravity" => vec!["Antigravity"],
         "zoom" => vec!["Zoom Workplace", "Zoom"],
         "teams" => vec!["Microsoft Teams"],
         _ => vec![stem],
@@ -782,18 +795,26 @@ fn dedup_nested_targets(targets: &mut Vec<crate::model::Target>) {
                 continue;
             }
             let both_wrappers = is_wrapper(&targets[i].role) && is_wrapper(&targets[j].role);
-            if !is_wrapper(&targets[i].role) && !is_wrapper(&targets[j].role) {
+            let any_wrapper = is_wrapper(&targets[i].role) || is_wrapper(&targets[j].role);
+            let both_buttons = targets[i].role == "button" && targets[j].role == "button";
+            if !any_wrapper && !both_buttons {
                 continue;
             }
             let label_j = targets[j].label.trim().to_lowercase();
             if label_j.is_empty() {
                 continue;
             }
-            if overlap_ratio(targets[i].rect, targets[j].rect) < 0.80 {
+            let overlap = overlap_ratio(targets[i].rect, targets[j].rect);
+            if overlap < 0.80 {
                 continue;
             }
             if label_i == label_j {
-                // Case A: identical labels, collapse wrapper into native/innermost control.
+                // Case A: identical labels, collapse wrapper into native/innermost control
+                // (also collapses nested Electron ListItem/TreeItem + inner Button duplicates
+                // when they overlap >= 90%).
+                if both_buttons && overlap < 0.90 {
+                    continue;
+                }
                 let (keep, drop) = if prefers_first(&targets[i], &targets[j]) {
                     (i, j)
                 } else {
@@ -809,10 +830,18 @@ fn dedup_nested_targets(targets: &mut Vec<crate::model::Target>) {
                 }
                 continue;
             }
-            if !both_wrappers {
+            // Case B: nested ARIA/Electron wrappers for the same chat/channel row
+            // (e.g., WhatsApp rows or Slack/Discord TreeItem with unread count wrapping
+            // an inner clean-label item of nearly identical size).
+            let area_i = targets[i].rect.w * targets[i].rect.h;
+            let area_j = targets[j].rect.w * targets[j].rect.h;
+            let same_sized_pair = any_wrapper
+                && overlap >= 0.85
+                && area_i.max(area_j) > 0.0
+                && (area_i.min(area_j) / area_i.max(area_j)) >= 0.50;
+            if !both_wrappers && !same_sized_pair {
                 continue;
             }
-            // Case B: nested ARIA row/cell/item wrappers for the same chat/list row.
             let title_match = (label_i.len() >= 3 && label_j.contains(&label_i))
                 || (label_j.len() >= 3 && label_i.contains(&label_j));
             let ctx_i = targets[i].context.trim().to_lowercase();
@@ -823,9 +852,17 @@ fn dedup_nested_targets(targets: &mut Vec<crate::model::Target>) {
                 continue;
             }
             if title_match {
-                let area_i = targets[i].rect.w * targets[i].rect.h;
-                let area_j = targets[j].rect.w * targets[j].rect.h;
-                let (keep, drop) = if area_i <= area_j { (i, j) } else { (j, i) };
+                let (keep, drop) = if !both_wrappers {
+                    if !is_wrapper(&targets[i].role) {
+                        (i, j)
+                    } else {
+                        (j, i)
+                    }
+                } else if area_i <= area_j {
+                    (i, j)
+                } else {
+                    (j, i)
+                };
                 let (short_label, verbose_label) =
                     if targets[i].label.trim().len() <= targets[j].label.trim().len() {
                         (targets[i].label.clone(), targets[j].label.clone())
@@ -972,4 +1009,45 @@ pub fn mask_bgra_rects(
             }
         }
     }
+}
+
+/// Whether a single click on a Windows control can safely use UI Automation
+/// (`SelectionItemPattern::Select`, `TogglePattern::Toggle`, or
+/// `InvokePattern::Invoke`) without moving the physical mouse cursor.
+/// Web/Electron document content (`inside_web_document == true`) and ARIA
+/// rows/items keep using real pointer clicks so JS `mousedown`/`mouseup`
+/// listeners fire reliably.
+pub fn prefer_cursor_free_uia_click(
+    role: &str,
+    editable: bool,
+    protected: bool,
+    inside_web_document: bool,
+) -> bool {
+    if editable || protected || inside_web_document {
+        return false;
+    }
+    matches!(
+        role.to_ascii_lowercase().as_str(),
+        "tab" | "button" | "menuitem" | "checkbox" | "radio"
+    )
+}
+
+/// Whether a UIA List/Tree/Pane container name identifies a browser vertical
+/// tab strip (such as Microsoft Edge Vertical Tabs, Vivaldi, or Zen).
+pub fn is_vertical_tab_container(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "tabs" | "tab strip" | "tab bar" | "vertical tabs" | "tabs list" | "open tabs"
+    ) {
+        return true;
+    }
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.iter().any(|w| *w == "tab" || *w == "tabs")
+        && words
+            .iter()
+            .any(|w| matches!(*w, "strip" | "bar" | "list" | "vertical"))
 }

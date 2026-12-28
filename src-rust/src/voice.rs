@@ -387,7 +387,7 @@ fn access_error(name: &str, error: &anyhow::Error) -> Option<(&'static str, &'st
     {
         Some((
             "display_target",
-            "Specify which display you mean: left, right, middle, main, or display 1, 2, or 3.",
+            "Specify which display you mean: left, right, middle, main, or a display number.",
         ))
     } else if message.starts_with("Choose a responsive, resizable app window")
         || message.starts_with("Focus a resizable window first")

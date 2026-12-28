@@ -95,6 +95,9 @@ pub(crate) fn application(raw: &str) -> Option<&'static str> {
         "firefox" | "mozilla firefox" => Some("Firefox"),
         "brave" | "brave browser" => Some("Brave Browser"),
         "arc" => Some("Arc"),
+        "vivaldi" => Some("Vivaldi"),
+        "opera" | "opera browser" => Some("Opera"),
+        "zen" | "zen browser" => Some("Zen"),
         "notes" | "apple notes" => Some("Notes"),
         "calendar" | "apple calendar" => Some("Calendar"),
         "calculator" => Some("Calculator"),
@@ -239,10 +242,10 @@ pub(crate) fn installed_application(raw: &str) -> Option<String> {
 }
 
 static BROWSER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:in|using|with|on|via) (?:the )?((?:google )?chrome|safari|firefox|brave(?: browser)?|(?:microsoft )?edge|arc)(?: browser)?(?:$|,\s*|\s+and\s+)").unwrap()
+    Regex::new(r"(?i)\b(?:in|using|with|on|via) (?:the )?((?:google )?chrome|safari|firefox|brave(?: browser)?|(?:microsoft )?edge|arc|vivaldi|opera|zen(?: browser)?)(?: browser)?(?:$|,\s*|\s+and\s+)").unwrap()
 });
 static BROWSER_FIRST: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:open(?: up)?|go (?:to|on|open)|launch|use) ((?:google )?chrome|safari|firefox|brave(?: browser)?|(?:microsoft )?edge|arc)(?: browser)?(?:,\s*| (?:and |to )(?:then )?)").unwrap()
+    Regex::new(r"(?i)^(?:open(?: up)?|go (?:to|on|open)|launch|use) ((?:google )?chrome|safari|firefox|brave(?: browser)?|(?:microsoft )?edge|arc|vivaldi|opera|zen(?: browser)?)(?: browser)?(?:,\s*| (?:and |to )(?:then )?)").unwrap()
 });
 pub fn requested_browser(goal: &str) -> Option<&'static str> {
     BROWSER
@@ -679,10 +682,13 @@ pub fn same_app(expected: &str, actual: &str) -> bool {
         let name = lower.trim_end_matches(".app").trim_end_matches(".exe");
         match name {
             "chrome" => "google chrome".into(),
-            "msedge" => "microsoft edge".into(),
+            "edge" | "msedge" => "microsoft edge".into(),
             "brave" => "brave browser".into(),
+            "mozilla firefox" => "firefox".into(),
+            "opera browser" => "opera".into(),
+            "zen browser" => "zen".into(),
             "calculatorapp" | "calc" => "calculator".into(),
-            "code" => "visual studio code".into(),
+            "code" | "vscode" | "vs code" => "visual studio code".into(),
             "zoom" => "zoom.us".into(),
             "word" | "winword" => "microsoft word".into(),
             "excel" => "microsoft excel".into(),

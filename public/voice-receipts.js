@@ -34,7 +34,7 @@ const accessMessages = {
   browser_source: 'Bring the original browser window to the front and try again.',
   desktop_busy: 'The previous task is still closing.',
   desktop_target: 'Specify the tabs or windows you mean.',
-  display_target: 'Specify which display you mean (left, right, middle, main, or display 1–3).',
+  display_target: 'Specify which display you mean (left, right, middle, main, or a display number).',
   window_action: 'Bring the target window to the front or name the app, then try again.',
   tool_input: 'The tool needs corrected arguments.',
 }

@@ -410,13 +410,13 @@ pub fn match_tab_title<'a>(
 fn extract_browser_clause(text: &str) -> (String, Option<&'static str>) {
     static LEAD_BROWSER: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
-            r"(?i)^(?:in|on|using) (?:the )?(?P<browser>(?:google )?chrome|safari|firefox|brave(?: browser)?|(?:microsoft )?edge|arc)(?: browser)?,?\s+(?P<rest>.+)$",
+            r"(?i)^(?:in|on|using) (?:the )?(?P<browser>(?:google )?chrome|safari|firefox|brave(?: browser)?|(?:microsoft )?edge|arc|vivaldi|opera|zen(?: browser)?)(?: browser)?,?\s+(?P<rest>.+)$",
         )
         .unwrap()
     });
     static TRAIL_BROWSER: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
-            r"(?i)^(?P<rest>.+?)\s+(?:in|on|using) (?:the )?(?P<browser>(?:google )?chrome|safari|firefox|brave(?: browser)?|(?:microsoft )?edge|arc)(?: browser)?$",
+            r"(?i)^(?P<rest>.+?)\s+(?:in|on|using) (?:the )?(?P<browser>(?:google )?chrome|safari|firefox|brave(?: browser)?|(?:microsoft )?edge|arc|vivaldi|opera|zen(?: browser)?)(?: browser)?$",
         )
         .unwrap()
     });
@@ -476,6 +476,11 @@ fn reserved_tab_name(name: &str) -> bool {
             | "brave"
             | "brave browser"
             | "arc"
+            | "vivaldi"
+            | "opera"
+            | "opera browser"
+            | "zen"
+            | "zen browser"
             | "terminal"
             | "iterm"
             | "vscode"
@@ -506,7 +511,7 @@ fn ordinal_number(word: &str) -> Option<usize> {
 fn fold_browser_lead_in(goal: &str) -> std::borrow::Cow<'_, str> {
     static LEAD: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
-            r"(?i)^(?:please )?(?:go to|go back to|switch to|focus|bring up|open|jump to) (?:the )?(?P<b>(?:google )?chrome|firefox|brave(?: browser)?|(?:microsoft )?edge|arc)(?: browser)?(?: window)?,? (?:and |then |and then )(?P<rest>.+)$",
+            r"(?i)^(?:please )?(?:go to|go back to|switch to|focus|bring up|open|jump to) (?:the )?(?P<b>(?:google )?chrome|firefox|brave(?: browser)?|(?:microsoft )?edge|arc|vivaldi|opera|zen(?: browser)?)(?: browser)?(?: window)?,? (?:and |then |and then )(?P<rest>.+)$",
         )
         .unwrap()
     });
@@ -590,7 +595,7 @@ fn parse_simple(goal: &str) -> Option<TabCommand> {
     // 1. Move tab to display ("move this tab to the right screen")
     static MOVE_TO_DISPLAY: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
-            r"(?i)^(?:move|send|put) (?:this |the |my )?(?:(?:current|active|selected) )?(?:(?:(?:google )?chrome|safari|firefox|brave(?: browser)?|(?:microsoft )?edge|arc|browser) )?tab$",
+            r"(?i)^(?:move|send|put) (?:this |the |my )?(?:(?:current|active|selected) )?(?:(?:(?:google )?chrome|safari|firefox|brave(?: browser)?|(?:microsoft )?edge|arc|vivaldi|opera|zen(?: browser)?|browser) )?tab$",
         )
         .unwrap()
     });
@@ -779,7 +784,7 @@ fn parse_simple(goal: &str) -> Option<TabCommand> {
         regex::Regex::new(concat!(
             r"(?i)^close ",
             r"(?:(?:this|that|the|my|a) )?(?:(?:current|active|selected) )?",
-            r"(?:(?P<browser>(?:google )?chrome|safari|firefox|brave(?: browser)?|(?:microsoft )?edge|arc|browser) )?tab$"
+            r"(?:(?P<browser>(?:google )?chrome|safari|firefox|brave(?: browser)?|(?:microsoft )?edge|arc|vivaldi|opera|zen(?: browser)?|browser) )?tab$"
         ))
         .unwrap()
     });
@@ -1942,5 +1947,50 @@ mod tests {
             assert_eq!(cmd.action, TabAction::Number(5), "{folded}");
             assert_eq!(cmd.browser, Some("Google Chrome"), "{folded}");
         }
+        assert_eq!(
+            parse("Switch to Edge and go to tab 2"),
+            Some(TabCommand {
+                action: TabAction::Number(2),
+                browser: Some("Microsoft Edge"),
+                display: None,
+                side_hint: None,
+            })
+        );
+        assert_eq!(
+            parse("Go to Brave and switch to tab 3"),
+            Some(TabCommand {
+                action: TabAction::Number(3),
+                browser: Some("Brave Browser"),
+                display: None,
+                side_hint: None,
+            })
+        );
+        assert_eq!(
+            parse("In Vivaldi, next tab"),
+            Some(TabCommand {
+                action: TabAction::Next,
+                browser: Some("Vivaldi"),
+                display: None,
+                side_hint: None,
+            })
+        );
+        assert_eq!(
+            parse("Close the Opera tab"),
+            Some(TabCommand {
+                action: TabAction::CloseCurrent,
+                browser: Some("Opera"),
+                display: None,
+                side_hint: None,
+            })
+        );
+        assert_eq!(
+            parse("In Zen, go to tab 4"),
+            Some(TabCommand {
+                action: TabAction::Number(4),
+                browser: Some("Zen"),
+                display: None,
+                side_hint: None,
+            })
+        );
     }
 }
