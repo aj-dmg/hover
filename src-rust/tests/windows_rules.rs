@@ -923,3 +923,50 @@ fn capture_withheld_tag_maps_fixed_categories_without_leaking_text() {
         " (pixels withheld)"
     );
 }
+
+#[test]
+fn maskable_floating_overlay_masks_small_topmost_helpers_only() {
+    let target = Rect {
+        x: 0.,
+        y: 0.,
+        w: 3840.,
+        h: 2088.,
+    };
+    let pill = Rect {
+        x: 3491.,
+        y: 1884.,
+        w: 344.,
+        h: 199.,
+    };
+    assert!(maskable_floating_overlay(pill, target, true, true, false));
+    assert!(!maskable_floating_overlay(pill, target, true, true, true));
+    assert!(!maskable_floating_overlay(pill, target, false, true, false));
+    assert!(!maskable_floating_overlay(pill, target, true, false, false));
+    let huge = Rect {
+        x: 0.,
+        y: 0.,
+        w: 1600.,
+        h: 1000.,
+    };
+    assert!(!maskable_floating_overlay(huge, target, true, true, false));
+}
+
+#[test]
+fn mask_bgra_rects_blacks_out_only_overlay_region() {
+    let mut pixels = vec![200u8; 4 * 4 * 4];
+    let overlay = Rect {
+        x: 11.,
+        y: 22.,
+        w: 2.,
+        h: 2.,
+    };
+    mask_bgra_rects(&mut pixels, 4, 4, 10, 20, &[overlay]);
+    let at = |x: usize, y: usize| {
+        let i = (y * 4 + x) * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+    };
+    assert_eq!(at(0, 0), [200, 200, 200, 200]);
+    assert_eq!(at(1, 2), [0, 0, 0, 255]);
+    assert_eq!(at(2, 3), [0, 0, 0, 255]);
+    assert_eq!(at(3, 3), [200, 200, 200, 200]);
+}

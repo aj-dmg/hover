@@ -2159,6 +2159,23 @@ impl Runtime {
         let mut f = match capture {
             Ok(f) => f,
             Err(e) => {
+                if let Some(ref d) = display {
+                    if e.to_string() == "No visible app window on that display" {
+                        let label = k.redactor.display(&short(&d.name, 60));
+                        self.log_audit(
+                            req_id,
+                            "inspected",
+                            "Empty display",
+                            &label,
+                            "",
+                            "Display inventory",
+                            0.0,
+                        );
+                        return Ok(json!({
+                            "answer": format!("There are no open app windows on {label} right now — it is showing the empty desktop.")
+                        }));
+                    }
+                }
                 self.log_audit(
                     req_id,
                     "stopped",

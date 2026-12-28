@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 pub(super) fn parse_point(goal: &str) -> Option<&str> {
     static POINT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?is)^(?:point (?:to|at|out)|circle|highlight|where is|show me where)\s+(?:the\s+)?(.+)$",
+            r"(?is)^(?:point (?:to|at|out)|guide me to|circle|highlight|where is|show me where)\s+(?:the\s+)?(.+)$",
         )
         .unwrap()
     });
@@ -31,7 +31,127 @@ pub(super) fn parse_point(goal: &str) -> Option<&str> {
     } else {
         label
     };
-    (!label.is_empty()).then_some(label)
+    let lower_label = label.to_ascii_lowercase();
+    let mut trimmed = label;
+    for suffix in [
+        " on whatsapp web",
+        " in whatsapp web",
+        " on web whatsapp",
+        " in web whatsapp",
+        " on whatsapp",
+        " in whatsapp",
+        " in chrome",
+        " on chrome",
+        " on the left monitor",
+        " on the right monitor",
+        " on the main monitor",
+        " on the left screen",
+        " on the right screen",
+        " on the main screen",
+    ] {
+        if lower_label.ends_with(suffix) {
+            if let Some(head) = trimmed.get(..trimmed.len() - suffix.len()) {
+                let head = head.trim();
+                if !head.is_empty() {
+                    trimmed = head;
+                }
+            }
+            break;
+        }
+    }
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+fn match_point_target<'a>(
+    f: &'a Frame,
+    name: &str,
+    button: bool,
+    link: bool,
+) -> Option<&'a Target> {
+    let needle = name.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    if f.controls_capped {
+        let matches: Vec<&Target> = f
+            .targets
+            .iter()
+            .filter(|t| {
+                t.is_button_or_link()
+                    && t.label.trim().to_ascii_lowercase() == needle
+                    && (!button
+                        || t.role.eq_ignore_ascii_case("button")
+                        || t.role.eq_ignore_ascii_case("AXButton"))
+                    && (!link
+                        || t.role.eq_ignore_ascii_case("link")
+                        || t.role.eq_ignore_ascii_case("AXLink"))
+            })
+            .collect();
+        if matches.len() == 1 {
+            return Some(matches[0]);
+        }
+        if !matches.is_empty() || button || link {
+            return None;
+        }
+    } else {
+        let step = Step {
+            click: Some(if button {
+                ClickBinding::NamedButton
+            } else {
+                ClickBinding::ExactLabel
+            }),
+            ..Step::new(format!("Click {name}"))
+        };
+        let candidates = step.click_candidates(f).unwrap_or_default();
+        let direct = candidates.first().copied().filter(|t| {
+            candidates.len() == 1
+                && t.is_button_or_link()
+                && (!link
+                    || t.role.eq_ignore_ascii_case("link")
+                    || t.role.eq_ignore_ascii_case("AXLink"))
+        });
+        if direct.is_some() || button || link {
+            return direct;
+        }
+    }
+    // Fall back to exact single match on clickable ARIA row/item targets (e.g., WhatsApp rows).
+    let row_matches: Vec<&Target> = f
+        .targets
+        .iter()
+        .filter(|t| {
+            matches!(t.role.as_str(), "row" | "item")
+                && t.label.trim().to_ascii_lowercase() == needle
+        })
+        .collect();
+    if row_matches.len() == 1 {
+        return Some(row_matches[0]);
+    }
+    // Finally, allow a unique word-bounded prefix match for labels >= 3 chars.
+    if needle.len() >= 3 {
+        let prefix_matches: Vec<&Target> = f
+            .targets
+            .iter()
+            .filter(|t| {
+                if !(t.is_button_or_link() || matches!(t.role.as_str(), "row" | "item")) {
+                    return false;
+                }
+                let lbl = t.label.trim().to_ascii_lowercase();
+                if let Some(rest) = lbl.strip_prefix(&needle) {
+                    rest.is_empty()
+                        || rest
+                            .chars()
+                            .next()
+                            .is_some_and(|ch| !ch.is_alphanumeric())
+                } else {
+                    false
+                }
+            })
+            .collect();
+        if prefix_matches.len() == 1 {
+            return Some(prefix_matches[0]);
+        }
+    }
+    None
 }
 
 fn position(window: Rect, target: Rect) -> &'static str {
@@ -73,14 +193,6 @@ impl Run<'_> {
         } else {
             label
         };
-        let step = Step {
-            click: Some(if button {
-                ClickBinding::NamedButton
-            } else {
-                ClickBinding::ExactLabel
-            }),
-            ..Step::new(format!("Click {name}"))
-        };
         self.engine
             .event("desktop", json!({"req_id":self.id,"mode":self.mode}));
         self.ready().await?;
@@ -94,81 +206,82 @@ impl Run<'_> {
         ensure!(!f.browser_alert, "{}", READ_BROWSER_BLOCK);
         ensure!(guard::injection_region(&f).is_none(), "{}", READ_BLOCK);
         let incomplete = f.source.contains("(partial)") && !f.controls_capped;
-        ensure!(
-            !incomplete,
-            "I couldn’t find one visible button or link with that exact label. No input sent."
-        );
-        let target = if f.controls_capped {
-            let needle = name.trim().to_ascii_lowercase();
-            let matches: Vec<&Target> = f
-                .targets
-                .iter()
-                .filter(|t| {
-                    t.is_button_or_link()
-                        && t.label.trim().to_ascii_lowercase() == needle
-                        && (!button
-                            || t.role.eq_ignore_ascii_case("button")
-                            || t.role.eq_ignore_ascii_case("AXButton"))
-                        && (!link
-                            || t.role.eq_ignore_ascii_case("link")
-                            || t.role.eq_ignore_ascii_case("AXLink"))
-                })
-                .collect();
-            if matches.len() == 1 {
-                Some(matches[0])
-            } else if matches.is_empty() && !button && !link {
-                let row_matches: Vec<&Target> = f
-                    .targets
-                    .iter()
-                    .filter(|t| {
-                        matches!(t.role.as_str(), "row" | "item")
-                            && t.label.trim().to_ascii_lowercase() == needle
-                    })
-                    .collect();
-                (row_matches.len() == 1).then(|| row_matches[0])
-            } else {
-                None
-            }
+        let mut found: Option<(Frame, Rect)> = if !incomplete {
+            match_point_target(&f, name, button, link).map(|t| {
+                let r = t.rect;
+                (f.clone(), r)
+            })
         } else {
-            let candidates = step.click_candidates(&f).unwrap_or_default();
-            let direct = candidates.first().copied().filter(|t| {
-                candidates.len() == 1
-                    && t.is_button_or_link()
-                    && (!link
-                        || t.role.eq_ignore_ascii_case("link")
-                        || t.role.eq_ignore_ascii_case("AXLink"))
-            });
-            if direct.is_some() || button || link {
-                direct
-            } else {
-                let needle = name.trim().to_ascii_lowercase();
-                let row_matches: Vec<&Target> = f
-                    .targets
-                    .iter()
-                    .filter(|t| {
-                        matches!(t.role.as_str(), "row" | "item")
-                            && t.label.trim().to_ascii_lowercase() == needle
-                    })
-                    .collect();
-                (row_matches.len() == 1).then(|| row_matches[0])
+            None
+        };
+        if found.is_none() {
+            let fg_id = (f.window.pid, f.window.id);
+            let dev = self.engine.device.clone();
+            if let Ok(screens) = tokio::task::spawn_blocking(move || dev.displays(true)).await.unwrap_or(Err(anyhow::anyhow!("no displays"))) {
+                for screen in screens {
+                    let observed_other = self.engine.observe_on(false, Some(screen.id)).await;
+                    self.engine.device.release_capture();
+                    let Ok(other) = observed_other else {
+                        continue;
+                    };
+                    if (other.window.pid, other.window.id) == fg_id
+                        || other.restricted
+                        || guard::private_frame(&other)
+                        || other.browser_alert
+                        || guard::injection_region(&other).is_some()
+                        || (other.source.contains("(partial)") && !other.controls_capped)
+                    {
+                        continue;
+                    }
+                    if let Some(t) = match_point_target(&other, name, button, link) {
+                        let r = t.rect;
+                        found = Some((other, r));
+                        break;
+                    }
+                }
             }
         }
-        .context(
+        let (target_frame, target_rect) = found.context(
             "I couldn’t find one visible button or link with that exact label. No input sent.",
         )?;
         ensure!(self.engine.lock.live(self.ticket), "Stopped");
-        let area = position(f.window.bounds, target.rect);
+        let area = position(target_frame.window.bounds, target_rect);
+        let app_label = guard::safe_app_name(&target_frame.window, &c.k.redactor);
+        let where_label = if app_label.is_empty() {
+            "the active window".to_owned()
+        } else {
+            app_label
+        };
         self.step = 1;
-        let answer = format!("Look at the {area} of the active window. No input sent.");
+        let answer = format!("Look at the {area} of {where_label}. No input sent.");
         self.log(
             "point",
             "Located one control",
             area,
             None,
             None,
-            Some(target.rect),
+            Some(target_rect),
         )?;
         Ok(json!({"answer":answer, "located":true}))
+    }
+}
+
+#[cfg(test)]
+mod point_tests {
+    use super::*;
+
+    #[test]
+    fn parses_point_and_guide_requests_and_strips_trailing_context() {
+        assert_eq!(parse_point("point to Facebook"), Some("Facebook"));
+        assert_eq!(parse_point("guide me to Facebook"), Some("Facebook"));
+        assert_eq!(
+            parse_point("point to Facebook on WhatsApp Web"),
+            Some("Facebook")
+        );
+        assert_eq!(
+            parse_point("Point to Send on the left monitor"),
+            Some("Send")
+        );
     }
 }
 

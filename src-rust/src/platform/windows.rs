@@ -633,6 +633,7 @@ unsafe fn picture(win: &WindowInfo) -> Result<(Vec<u8>, i32, i32)> {
     // belong to the target window itself.
     let mut w = GetTopWindow(None)?;
     let me = GetCurrentProcessId();
+    let mut mask_rects = Vec::<Rect>::new();
     for _ in 0..512 {
         if w == hwnd(win) {
             break;
@@ -640,32 +641,38 @@ unsafe fn picture(win: &WindowInfo) -> Result<(Vec<u8>, i32, i32)> {
         let w_pid = pid(w);
         if w_pid != me {
             if let Some(other) = frame_rect(w) {
+                let other_rect = rect(other);
                 let is_covering = covers(
-                    rect(other),
+                    other_rect,
                     win.bounds,
                     IsWindowVisible(w).as_bool() && !IsIconic(w).as_bool(),
                     cloaked(w),
                     click_through(w),
                 );
                 if is_covering {
+                    let style = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+                    let topmost = style & WS_EX_TOPMOST.0 != 0;
+                    let helper = style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0;
+                    let cls = class_name(w);
+                    let mut buf = [0u16; 512];
+                    let len = GetWindowTextW(w, &mut buf);
+                    let title = String::from_utf16_lossy(&buf[..len as usize]);
+                    let app = if w_pid == win.pid {
+                        win.app.clone()
+                    } else {
+                        owner(w)
+                    };
+                    let is_private = private_window(&WindowInfo {
+                        id: w.0 as u64,
+                        pid: w_pid,
+                        title,
+                        app,
+                        bounds: other_rect,
+                    });
                     let ignored = if w_pid == win.pid {
                         let owned_by_target = GetWindow(w, GW_OWNER)
                             .ok()
                             .is_some_and(|o| o == hwnd(win));
-                        let helper = (GetWindowLongW(w, GWL_EXSTYLE) as u32)
-                            & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0)
-                            != 0;
-                        let cls = class_name(w);
-                        let mut buf = [0u16; 512];
-                        let len = GetWindowTextW(w, &mut buf);
-                        let title = String::from_utf16_lossy(&buf[..len as usize]);
-                        let is_private = private_window(&WindowInfo {
-                            id: w.0 as u64,
-                            pid: w_pid,
-                            title,
-                            app: win.app.clone(),
-                            bounds: rect(other),
-                        });
                         rules::ignore_covering_window(
                             false,
                             true,
@@ -677,7 +684,19 @@ unsafe fn picture(win: &WindowInfo) -> Result<(Vec<u8>, i32, i32)> {
                     } else {
                         false
                     };
-                    ensure!(ignored, "Move covering windows away before screen capture");
+                    if !ignored {
+                        if rules::maskable_floating_overlay(
+                            other_rect,
+                            win.bounds,
+                            topmost,
+                            helper,
+                            is_private,
+                        ) {
+                            mask_rects.push(other_rect);
+                        } else {
+                            bail!("Move covering windows away before screen capture");
+                        }
+                    }
                 }
             }
         }
@@ -767,6 +786,14 @@ unsafe fn picture(win: &WindowInfo) -> Result<(Vec<u8>, i32, i32)> {
                 pixels.extend_from_slice(std::slice::from_raw_parts(ptr, width as usize * 4));
             }
             ctx.Unmap(&dst, 0);
+            rules::mask_bgra_rects(
+                &mut pixels,
+                width,
+                height,
+                screen.x as i32 + left,
+                screen.y as i32 + top,
+                &mask_rects,
+            );
             return Ok((pixels, width, height));
         }
     }

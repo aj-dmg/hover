@@ -906,3 +906,70 @@ pub fn capture_withheld_tag(err: &str) -> &'static str {
         }
     }
 }
+
+/// Whether a small topmost floating helper window (such as a voice-recorder
+/// pill) overlapping the target window should be blacked out locally rather
+/// than aborting the entire screenshot. Never masks private/vault windows or
+/// large covering apps.
+pub fn maskable_floating_overlay(
+    other: Rect,
+    target: Rect,
+    topmost: bool,
+    helper: bool,
+    private_window: bool,
+) -> bool {
+    if private_window || !topmost || !helper || !other.valid() || !target.valid() {
+        return false;
+    }
+    let left = other.x.max(target.x);
+    let top = other.y.max(target.y);
+    let right = (other.x + other.w).min(target.x + target.w);
+    let bottom = (other.y + other.h).min(target.y + target.h);
+    let iw = right - left;
+    let ih = bottom - top;
+    if iw <= 0.0 || ih <= 0.0 {
+        return false;
+    }
+    let target_area = target.w * target.h;
+    target_area > 0.0 && (iw * ih) <= target_area * 0.12
+}
+
+/// Fill any masked overlay rectangles with opaque black (BGRA `[0, 0, 0, 255]`)
+/// inside a cropped capture buffer so zero overlay pixels leave the device.
+pub fn mask_bgra_rects(
+    pixels: &mut [u8],
+    width: i32,
+    height: i32,
+    crop_x: i32,
+    crop_y: i32,
+    rects: &[Rect],
+) {
+    if width <= 0 || height <= 0 || rects.is_empty() {
+        return;
+    }
+    let stride = (width as usize).saturating_mul(4);
+    for r in rects {
+        if !r.valid() {
+            continue;
+        }
+        let x0 = ((r.x.floor() as i32) - crop_x).clamp(0, width);
+        let y0 = ((r.y.floor() as i32) - crop_y).clamp(0, height);
+        let x1 = ((r.x + r.w).ceil() as i32 - crop_x).clamp(0, width);
+        let y1 = ((r.y + r.h).ceil() as i32 - crop_y).clamp(0, height);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        for y in y0 as usize..y1 as usize {
+            let row_start = y * stride;
+            for x in x0 as usize..x1 as usize {
+                let idx = row_start + x * 4;
+                if idx + 4 <= pixels.len() {
+                    pixels[idx] = 0;
+                    pixels[idx + 1] = 0;
+                    pixels[idx + 2] = 0;
+                    pixels[idx + 3] = 255;
+                }
+            }
+        }
+    }
+}
