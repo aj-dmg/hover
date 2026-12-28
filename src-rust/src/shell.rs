@@ -834,11 +834,14 @@ fn display_event(app: &AppHandle, kind: &str, payload: Value) {
                     if position(app, &w, rect, false).is_ok() {
                         send(app, "overlay", "focus_target", &payload);
                         let _ = w.show();
+                        #[cfg(windows)]
+                        let _ = position(app, &w, rect, false);
                         retire_overlay(
                             app,
                             match phase {
                                 "review" => 46000,
-                                "blocked" | "preview" | "point" => 4700,
+                                "point" => 6500,
+                                "blocked" | "preview" => 4700,
                                 _ => 850,
                             },
                         );

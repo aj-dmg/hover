@@ -5,13 +5,17 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 pub(super) fn parse_point(goal: &str) -> Option<&str> {
+    static LEAD_CTX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?is)^(?:(?:on|in) (?:the |my )?[^,]{2,32},\s*)").unwrap()
+    });
     static POINT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"(?is)^(?:point (?:to|at|out)|guide me to|circle|highlight|where is|show me where)\s+(?:the\s+)?(.+)$",
         )
         .unwrap()
     });
-    let line = crate::utterance::lead(goal);
+    let line = crate::controls::command(goal);
+    let line = LEAD_CTX.find(line).map_or(line, |m| line[m.end()..].trim_start());
     let text = crate::utterance::tail(line);
     let label = POINT.captures(text)?.get(1)?.as_str().trim();
     let lower = text.to_ascii_lowercase();
@@ -51,6 +55,25 @@ pub(super) fn parse_point(goal: &str) -> Option<&str> {
     ] {
         if lower_label.ends_with(suffix) {
             if let Some(head) = trimmed.get(..trimmed.len() - suffix.len()) {
+                let head = head.trim();
+                if !head.is_empty() {
+                    trimmed = head;
+                }
+            }
+            break;
+        }
+    }
+    let lower_trimmed = trimmed.to_ascii_lowercase();
+    for noun in [
+        " conversation",
+        " message",
+        " thread",
+        " chat",
+        " row",
+        " item",
+    ] {
+        if lower_trimmed.ends_with(noun) {
+            if let Some(head) = trimmed.get(..trimmed.len() - noun.len()) {
                 let head = head.trim();
                 if !head.is_empty() {
                     trimmed = head;
@@ -126,9 +149,11 @@ fn match_point_target<'a>(
     if row_matches.len() == 1 {
         return Some(row_matches[0]);
     }
-    // Finally, allow a unique word-bounded prefix match for labels >= 3 chars.
+    // Finally, allow a unique word-bounded match for labels >= 3 chars
+    // (covers both prefixes like "Facebook Marketplace" and unread rows like
+    // "3 unread messages Facebook Thursday" without letting a prefix beat ambiguity).
     if needle.len() >= 3 {
-        let prefix_matches: Vec<&Target> = f
+        let word_matches: Vec<&Target> = f
             .targets
             .iter()
             .filter(|t| {
@@ -136,19 +161,31 @@ fn match_point_target<'a>(
                     return false;
                 }
                 let lbl = t.label.trim().to_ascii_lowercase();
-                if let Some(rest) = lbl.strip_prefix(&needle) {
-                    rest.is_empty()
-                        || rest
-                            .chars()
-                            .next()
-                            .is_some_and(|ch| !ch.is_alphanumeric())
-                } else {
-                    false
+                let mut start = 0;
+                while let Some(rel) = lbl[start..].find(&needle) {
+                    let pos = start + rel;
+                    let end = pos + needle.len();
+                    let left_ok = lbl[..pos]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|ch| !ch.is_alphanumeric());
+                    let right_ok = lbl[end..]
+                        .chars()
+                        .next()
+                        .is_none_or(|ch| !ch.is_alphanumeric());
+                    if left_ok && right_ok {
+                        return true;
+                    }
+                    start = pos + 1;
+                    if start >= lbl.len() {
+                        break;
+                    }
                 }
+                false
             })
             .collect();
-        if prefix_matches.len() == 1 {
-            return Some(prefix_matches[0]);
+        if word_matches.len() == 1 {
+            return Some(word_matches[0]);
         }
     }
     None
@@ -195,6 +232,14 @@ impl Run<'_> {
         };
         self.engine
             .event("desktop", json!({"req_id":self.id,"mode":self.mode}));
+        self.log(
+            "routing",
+            &format!("Point to {label}"),
+            "Guide pointer",
+            None,
+            None,
+            None,
+        )?;
         self.ready().await?;
         let observed = self.engine.observe(false).await;
         self.engine.device.release_capture();
@@ -241,9 +286,17 @@ impl Run<'_> {
                 }
             }
         }
-        let (target_frame, target_rect) = found.context(
-            "I couldn’t find one visible button or link with that exact label. No input sent.",
-        )?;
+        let Some((target_frame, target_rect)) = found else {
+            let _ = self.log(
+                "stopped",
+                &format!("Could not locate {label}"),
+                "Guide pointer",
+                None,
+                None,
+                None,
+            );
+            bail!("I couldn’t find one visible button or link with that exact label. No input sent.");
+        };
         ensure!(self.engine.lock.live(self.ticket), "Stopped");
         let area = position(target_frame.window.bounds, target_rect);
         let app_label = guard::safe_app_name(&target_frame.window, &c.k.redactor);
@@ -282,6 +335,45 @@ mod point_tests {
             parse_point("Point to Send on the left monitor"),
             Some("Send")
         );
+        assert_eq!(parse_point("Can you point to Facebook?"), Some("Facebook"));
+        assert_eq!(
+            parse_point("On the left screen, point to Facebook"),
+            Some("Facebook")
+        );
+        assert_eq!(
+            parse_point("In WhatsApp Web, guide me to the Facebook thread"),
+            Some("Facebook")
+        );
+        assert_eq!(
+            parse_point("Point to the Facebook chat in WhatsApp"),
+            Some("Facebook")
+        );
+
+        let mut frame = Frame::default();
+        frame.targets.push(Target {
+            role: "row".into(),
+            label: "3 unread messages Facebook Thursday".into(),
+            rect: Rect {
+                x: -1754.,
+                y: 978.,
+                w: 443.,
+                h: 28.,
+            },
+            ..Default::default()
+        });
+        assert!(match_point_target(&frame, "Facebook", false, false).is_some());
+        frame.targets.push(Target {
+            role: "row".into(),
+            label: "Facebook Marketplace".into(),
+            rect: Rect {
+                x: -1754.,
+                y: 1020.,
+                w: 443.,
+                h: 28.,
+            },
+            ..Default::default()
+        });
+        assert!(match_point_target(&frame, "Facebook", false, false).is_none());
     }
 }
 
