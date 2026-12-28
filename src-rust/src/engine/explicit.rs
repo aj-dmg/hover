@@ -114,16 +114,44 @@ impl Run<'_> {
                             || t.role.eq_ignore_ascii_case("AXLink"))
                 })
                 .collect();
-            (matches.len() == 1).then(|| matches[0])
+            if matches.len() == 1 {
+                Some(matches[0])
+            } else if matches.is_empty() && !button && !link {
+                let row_matches: Vec<&Target> = f
+                    .targets
+                    .iter()
+                    .filter(|t| {
+                        matches!(t.role.as_str(), "row" | "item")
+                            && t.label.trim().to_ascii_lowercase() == needle
+                    })
+                    .collect();
+                (row_matches.len() == 1).then(|| row_matches[0])
+            } else {
+                None
+            }
         } else {
             let candidates = step.click_candidates(&f).unwrap_or_default();
-            candidates.first().copied().filter(|t| {
+            let direct = candidates.first().copied().filter(|t| {
                 candidates.len() == 1
                     && t.is_button_or_link()
                     && (!link
                         || t.role.eq_ignore_ascii_case("link")
                         || t.role.eq_ignore_ascii_case("AXLink"))
-            })
+            });
+            if direct.is_some() || button || link {
+                direct
+            } else {
+                let needle = name.trim().to_ascii_lowercase();
+                let row_matches: Vec<&Target> = f
+                    .targets
+                    .iter()
+                    .filter(|t| {
+                        matches!(t.role.as_str(), "row" | "item")
+                            && t.label.trim().to_ascii_lowercase() == needle
+                    })
+                    .collect();
+                (row_matches.len() == 1).then(|| row_matches[0])
+            }
         }
         .context(
             "I couldn’t find one visible button or link with that exact label. No input sent.",

@@ -1396,6 +1396,17 @@ function event(kind, payload) {
     case 'voice_result':
       answer(payload)
       break
+    case 'ptt':
+      if (floating && voice) {
+        const holdBtn = $('.hold-talk')
+        if (payload.pressed) {
+          if (voice.beginTalk()) holdBtn?.setAttribute('aria-pressed', 'true')
+        } else {
+          voice.releaseTalk()
+          holdBtn?.setAttribute('aria-pressed', 'false')
+        }
+      }
+      break
     case 'ui_request':
       if (main) protect(null, () => ui.control(payload))
       break

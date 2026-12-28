@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use uuid::Uuid;
 
 pub const TOOLS:[(&str,&str,&str);6]=[
-    ("run_desktop_task","Carry out a desktop action, system control (volume, mute, dark/light mode), or follow-up. Preserve the speaker's goal, constraints and references.","goal"),
+    ("run_desktop_task","Carry out a desktop action, window control (minimize, maximize, restore, snap, move window), shortcut (zoom, scroll, undo, copy, reopen tab), system control (volume, mute, dark/light mode, media, virtual desktops), or follow-up. Preserve the speaker's goal, constraints and references.","goal"),
     ("research_with_firecrawl","Search public web pages, scrape a URL, or build a dataset.","query_or_url"),
     ("inspect_screen","Answer a question about the active window or display layout without taking an action. Preserve the requested display.","question"),
     ("recall_memory","Find a fact the user explicitly asks to recall from local memory.","query"),

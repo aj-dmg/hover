@@ -97,7 +97,7 @@ fn configuration(voice: &str) -> Result<Value> {
         tool["type"] = json!("function");
         let guidance = match tool["name"].as_str() {
             Some("inspect_screen") => Some("Answer questions about the screen, display layout or active window. Preserve the display wording."),
-            Some("run_desktop_task") => Some("Carry out a desktop action or follow-up. Preserve the goal, constraints, display wording and references to earlier actions. Your screen is the display with the Hover widget. Hover handles changes to its own speaking voice outside this tool."),
+            Some("run_desktop_task") => Some("Carry out a desktop action, window control (minimize, maximize, restore, snap, move), shortcut, system control, or follow-up. Preserve the goal, constraints, display wording and references to earlier actions. Your screen is the display with the Hover widget. Hover handles changes to its own speaking voice outside this tool."),
             Some("research_with_firecrawl") => Some("Research public web sources, verify a fact, read a URL or collect a dataset. Include the relevant conversation context in the query. Use search for deep research and comparisons. Choose dataset only when a structured dataset is requested."),
             Some("save_memory") => Some("Save a new personal fact the speaker provides. Requests to remember how Hover did a task or to save a workflow go to run_desktop_task."),
             Some("recall_memory") => Some("Only for a question about a PREVIOUSLY saved fact, without a new value. Query with the relevant keywords."),

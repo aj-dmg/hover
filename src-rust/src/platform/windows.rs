@@ -1213,7 +1213,7 @@ fn observe_window(win: &WindowInfo, pixels: bool, require_foreground: bool) -> R
     }
     ensure!(!private_frame(&f), "Incognito or private window excluded");
     let weak = needs_ocr(&f);
-    if !f.restricted && !f.source.contains("(partial)") && (pixels || weak) {
+    if !f.restricted && (!f.source.contains("(partial)") || f.controls_capped) && (pixels || weak) {
         let start = Instant::now();
         match unsafe { picture(win) } {
             Ok((bytes, w, h)) => {

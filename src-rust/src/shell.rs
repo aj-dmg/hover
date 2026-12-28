@@ -575,14 +575,22 @@ fn position(app: &AppHandle, win: &WebviewWindow, r: Rect, confirm: bool) -> Res
     };
     let px = clamp(left, area.x, area.w, width);
     let py = clamp(top, area.y, area.h, height);
-    win.set_size(LogicalSize::new(width, height))?;
     #[cfg(windows)]
-    win.set_position(tauri::PhysicalPosition::new(
-        (px * d).round() as i32,
-        (py * d).round() as i32,
-    ))?;
+    {
+        win.set_position(tauri::PhysicalPosition::new(
+            (px * d).round() as i32,
+            (py * d).round() as i32,
+        ))?;
+        win.set_size(tauri::PhysicalSize::new(
+            (width * d).round() as u32,
+            (height * d).round() as u32,
+        ))?;
+    }
     #[cfg(not(windows))]
-    win.set_position(tauri::LogicalPosition::new(px, py))?;
+    {
+        win.set_size(LogicalSize::new(width, height))?;
+        win.set_position(tauri::LogicalPosition::new(px, py))?;
+    }
     Ok(())
 }
 fn send(app: &AppHandle, to: &str, kind: &str, payload: &Value) {
@@ -2000,6 +2008,31 @@ fn startup(app: &AppHandle) -> Result<()> {
         }
     }
     let shortcut_fallback = !wayland() && chosen.is_none() && hotkey != defaults[0];
+    if !wayland() {
+        let ptt_chosen = std::env::var("HOVER_PTT_SHORTCUT")
+            .ok()
+            .filter(|v| !v.trim().is_empty() && v.len() <= 40);
+        let ptt_defaults: &[&str] = &["Ctrl+Shift+Space", "Alt+Shift+V"];
+        for key in ptt_chosen
+            .iter()
+            .map(String::as_str)
+            .chain(ptt_defaults.iter().copied())
+        {
+            if key.eq_ignore_ascii_case(&hotkey) {
+                continue;
+            }
+            if app
+                .global_shortcut()
+                .on_shortcut(key, |h, _, event| {
+                    let pressed = event.state == ShortcutState::Pressed;
+                    send(h, "widget", "ptt", &json!({"pressed": pressed}));
+                })
+                .is_ok()
+            {
+                break;
+            }
+        }
+    }
     app.manage(Desktop {
         shown_card: Default::default(),
         place: Mutex::new(WidgetPlace::load()),
