@@ -736,3 +736,99 @@ fn nested_aria_row_and_item_wrappers_collapse_to_one_target() {
     assert_eq!(with_button[0].role, "button");
     assert_eq!(with_button[0].context, "Row context");
 }
+
+#[test]
+fn whatsapp_style_outer_row_and_verbose_inner_cell_collapse_to_one_target() {
+    let outer_rect = Rect {
+        x: 100.,
+        y: 200.,
+        w: 443.,
+        h: 72.,
+    };
+    let title_rect = Rect {
+        x: 100.,
+        y: 208.,
+        w: 443.,
+        h: 27.,
+    };
+    let preview_rect = Rect {
+        x: 100.,
+        y: 210.,
+        w: 443.,
+        h: 22.,
+    };
+    let menu_rect = Rect {
+        x: 500.,
+        y: 212.,
+        w: 32.,
+        h: 32.,
+    };
+    let mut targets = vec![
+        model::Target {
+            role: "row".into(),
+            label: String::new(),
+            rect: outer_rect,
+            ..Default::default()
+        },
+        model::Target {
+            role: "row".into(),
+            label: "3 unread messages Facebook Thursday".into(),
+            rect: title_rect,
+            ..Default::default()
+        },
+        model::Target {
+            role: "item".into(),
+            label: "Did you just log in on a new device?".into(),
+            rect: preview_rect,
+            ..Default::default()
+        },
+        model::Target {
+            role: "button".into(),
+            label: "Menu".into(),
+            rect: menu_rect,
+            ..Default::default()
+        },
+    ];
+    let spans = vec![
+        model::Span {
+            text: "Facebook".into(),
+            rect: Rect {
+                x: 160.,
+                y: 210.,
+                w: 80.,
+                h: 18.,
+            },
+        },
+        model::Span {
+            text: "Thursday".into(),
+            rect: Rect {
+                x: 470.,
+                y: 210.,
+                w: 60.,
+                h: 18.,
+            },
+        },
+        model::Span {
+            text: "Did you just log in on a new device?".into(),
+            rect: Rect {
+                x: 160.,
+                y: 242.,
+                w: 260.,
+                h: 18.,
+            },
+        },
+    ];
+    label_unnamed_targets(&mut targets, &spans);
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[0].label, "Facebook");
+    assert_eq!(targets[0].rect, title_rect);
+    assert!(
+        targets[0]
+            .context
+            .contains("3 unread messages Facebook Thursday"),
+        "context was: {}",
+        targets[0].context
+    );
+    assert_eq!(targets[1].role, "button");
+    assert_eq!(targets[1].label, "Menu");
+}

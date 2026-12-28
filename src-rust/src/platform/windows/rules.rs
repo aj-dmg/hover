@@ -732,6 +732,23 @@ fn overlap_ratio(a: Rect, b: Rect) -> f64 {
     }
 }
 
+fn merge_context(target: &mut String, extra: &str) {
+    let extra = extra.trim();
+    if extra.is_empty() {
+        return;
+    }
+    let existing_lower = target.to_lowercase();
+    if existing_lower.contains(&extra.to_lowercase()) {
+        return;
+    }
+    let joined = if target.trim().is_empty() {
+        extra.to_owned()
+    } else {
+        format!("{} · {extra}", target.trim())
+    };
+    *target = crate::model::short(&joined, 240);
+}
+
 fn dedup_nested_targets(targets: &mut Vec<crate::model::Target>) {
     let is_wrapper = |role: &str| matches!(role, "row" | "item");
     let prefers_first = |a: &crate::model::Target, b: &crate::model::Target| -> bool {
@@ -756,7 +773,7 @@ fn dedup_nested_targets(targets: &mut Vec<crate::model::Target>) {
         if dropped[i] || targets[i].editable {
             continue;
         }
-        let label_i = targets[i].label.trim().to_lowercase();
+        let mut label_i = targets[i].label.trim().to_lowercase();
         if label_i.is_empty() {
             continue;
         }
@@ -764,26 +781,78 @@ fn dedup_nested_targets(targets: &mut Vec<crate::model::Target>) {
             if dropped[j] || targets[j].editable {
                 continue;
             }
+            let both_wrappers = is_wrapper(&targets[i].role) && is_wrapper(&targets[j].role);
             if !is_wrapper(&targets[i].role) && !is_wrapper(&targets[j].role) {
                 continue;
             }
-            if targets[j].label.trim().to_lowercase() != label_i {
+            let label_j = targets[j].label.trim().to_lowercase();
+            if label_j.is_empty() {
                 continue;
             }
             if overlap_ratio(targets[i].rect, targets[j].rect) < 0.80 {
                 continue;
             }
-            let (keep, drop) = if prefers_first(&targets[i], &targets[j]) {
-                (i, j)
-            } else {
-                (j, i)
-            };
-            if targets[keep].context.trim().is_empty() && !targets[drop].context.trim().is_empty() {
-                targets[keep].context = targets[drop].context.clone();
+            if label_i == label_j {
+                // Case A: identical labels, collapse wrapper into native/innermost control.
+                let (keep, drop) = if prefers_first(&targets[i], &targets[j]) {
+                    (i, j)
+                } else {
+                    (j, i)
+                };
+                let drop_ctx = targets[drop].context.clone();
+                if targets[keep].context.trim().is_empty() && !drop_ctx.trim().is_empty() {
+                    targets[keep].context = drop_ctx;
+                }
+                dropped[drop] = true;
+                if drop == i {
+                    break;
+                }
+                continue;
             }
-            dropped[drop] = true;
-            if drop == i {
-                break;
+            if !both_wrappers {
+                continue;
+            }
+            // Case B: nested ARIA row/cell/item wrappers for the same chat/list row.
+            let title_match = (label_i.len() >= 3 && label_j.contains(&label_i))
+                || (label_j.len() >= 3 && label_i.contains(&label_j));
+            let ctx_i = targets[i].context.trim().to_lowercase();
+            let ctx_j = targets[j].context.trim().to_lowercase();
+            let preview_match_j_in_i = label_j.len() >= 3 && ctx_i.contains(&label_j);
+            let preview_match_i_in_j = label_i.len() >= 3 && ctx_j.contains(&label_i);
+            if !title_match && !preview_match_j_in_i && !preview_match_i_in_j {
+                continue;
+            }
+            if title_match {
+                let area_i = targets[i].rect.w * targets[i].rect.h;
+                let area_j = targets[j].rect.w * targets[j].rect.h;
+                let (keep, drop) = if area_i <= area_j { (i, j) } else { (j, i) };
+                let (short_label, verbose_label) =
+                    if targets[i].label.trim().len() <= targets[j].label.trim().len() {
+                        (targets[i].label.clone(), targets[j].label.clone())
+                    } else {
+                        (targets[j].label.clone(), targets[i].label.clone())
+                    };
+                let drop_ctx = targets[drop].context.clone();
+                targets[keep].label = short_label;
+                merge_context(&mut targets[keep].context, &drop_ctx);
+                merge_context(&mut targets[keep].context, &verbose_label);
+                dropped[drop] = true;
+                if drop == i {
+                    break;
+                }
+                label_i = targets[i].label.trim().to_lowercase();
+            } else {
+                // Secondary preview sub-cell already summarized in the row's context:
+                // keep the row's label and rect, and merge any extra context.
+                let (keep, drop) = if preview_match_j_in_i { (i, j) } else { (j, i) };
+                let drop_label = targets[drop].label.clone();
+                let drop_ctx = targets[drop].context.clone();
+                merge_context(&mut targets[keep].context, &drop_ctx);
+                merge_context(&mut targets[keep].context, &drop_label);
+                dropped[drop] = true;
+                if drop == i {
+                    break;
+                }
             }
         }
     }
