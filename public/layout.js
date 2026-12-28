@@ -379,7 +379,7 @@ export function consoleView() {
     ${nav('voice')}
     <div class="nav-group">Tools</div>
     ${['research', 'studio', 'code', 'memory', 'workspace'].map(nav).join('')}</div>
-    <div class="aside-foot">${nav('connections')}</div>
+    <div class="aside-foot">${nav('connections')}<div class="app-version" id="app-version" aria-label="App version"></div></div>
   </nav>
   <article>
     <header class="app-head">

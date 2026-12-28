@@ -926,6 +926,8 @@ function renderSettings(data) {
     $('#hotkey').textContent = (state.shortcut || 'Tray')
       .replace('Alt+', navigator.platform.includes('Mac') ? '⌥ ' : 'Alt ')
       .replace('+', ' ')
+    const ver = $('#app-version')
+    if (ver) ver.textContent = state.app_version ? `v${state.app_version}` : ''
     $('#fire-status').textContent = k.firecrawl ? 'Firecrawl · Key available' : 'Connect Firecrawl'
     $('#memory-mode').textContent = p.embedding
       ? 'Local storage · Google embeddings'
