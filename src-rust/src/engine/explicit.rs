@@ -85,16 +85,81 @@ pub(super) fn parse_point(goal: &str) -> Option<&str> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
-pub(super) fn match_point_target<'a>(
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum PointMatch {
+    Found(Rect),
+    Ambiguous(usize),
+    NotFound,
+}
+
+fn strip_unread_prefix(lower: &str) -> &str {
+    let digits_end = lower
+        .bytes()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    if digits_end == 0 {
+        return lower;
+    }
+    let after_digits = &lower[digits_end..];
+    if let Some(rest) = after_digits
+        .strip_prefix(" unread messages ")
+        .or_else(|| after_digits.strip_prefix(" unread message "))
+    {
+        rest.trim()
+    } else {
+        lower
+    }
+}
+
+fn word_bounded_at(haystack: &str, pos: usize, len: usize) -> bool {
+    let end = pos + len;
+    if end > haystack.len() {
+        return false;
+    }
+    let left_ok = haystack[..pos]
+        .chars()
+        .next_back()
+        .is_none_or(|ch| !ch.is_alphanumeric());
+    let right_ok = haystack[end..]
+        .chars()
+        .next()
+        .is_none_or(|ch| !ch.is_alphanumeric());
+    left_ok && right_ok
+}
+
+fn starts_with_word_bounded(haystack: &str, needle: &str) -> bool {
+    haystack.starts_with(needle) && word_bounded_at(haystack, 0, needle.len())
+}
+
+fn contains_word_bounded(haystack: &str, needle: &str) -> bool {
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let pos = start + rel;
+        if word_bounded_at(haystack, pos, needle.len()) {
+            return true;
+        }
+        start = pos + 1;
+        while start < haystack.len() && !haystack.is_char_boundary(start) {
+            start += 1;
+        }
+        if start >= haystack.len() {
+            break;
+        }
+    }
+    false
+}
+
+pub(super) fn match_point_targets<'a>(
     f: &'a Frame,
     name: &str,
     button: bool,
     link: bool,
-) -> Option<&'a Target> {
+) -> (Option<&'a Target>, PointMatch) {
     let needle = name.trim().to_ascii_lowercase();
     if needle.is_empty() {
-        return None;
+        return (None, PointMatch::NotFound);
     }
+    // Tier 1: buttons/links.
     if f.controls_capped {
         let matches: Vec<&Target> = f
             .targets
@@ -111,10 +176,13 @@ pub(super) fn match_point_target<'a>(
             })
             .collect();
         if matches.len() == 1 {
-            return Some(matches[0]);
+            return (Some(matches[0]), PointMatch::Found(matches[0].rect));
         }
-        if !matches.is_empty() || button || link {
-            return None;
+        if matches.len() > 1 {
+            return (None, PointMatch::Ambiguous(matches.len()));
+        }
+        if button || link {
+            return (None, PointMatch::NotFound);
         }
     } else {
         let step = Step {
@@ -126,69 +194,135 @@ pub(super) fn match_point_target<'a>(
             ..Step::new(format!("Click {name}"))
         };
         let candidates = step.click_candidates(f).unwrap_or_default();
-        let direct = candidates.first().copied().filter(|t| {
-            candidates.len() == 1
-                && t.is_button_or_link()
-                && (!link
-                    || t.role.eq_ignore_ascii_case("link")
-                    || t.role.eq_ignore_ascii_case("AXLink"))
-        });
-        if direct.is_some() || button || link {
-            return direct;
+        let matched: Vec<&Target> = candidates
+            .into_iter()
+            .filter(|t| {
+                t.is_button_or_link()
+                    && (!link
+                        || t.role.eq_ignore_ascii_case("link")
+                        || t.role.eq_ignore_ascii_case("AXLink"))
+            })
+            .collect();
+        if matched.len() == 1 {
+            return (Some(matched[0]), PointMatch::Found(matched[0].rect));
+        }
+        if matched.len() > 1 {
+            return (None, PointMatch::Ambiguous(matched.len()));
+        }
+        if button || link {
+            return (None, PointMatch::NotFound);
         }
     }
-    // Fall back to exact single match on clickable ARIA row/item targets (e.g., WhatsApp rows).
+    // Tier 2: exact single match on clickable ARIA row/item or browser tab targets.
     let row_matches: Vec<&Target> = f
         .targets
         .iter()
         .filter(|t| {
-            matches!(t.role.as_str(), "row" | "item")
+            matches!(t.role.as_str(), "row" | "item" | "tab")
                 && t.label.trim().to_ascii_lowercase() == needle
         })
         .collect();
     if row_matches.len() == 1 {
-        return Some(row_matches[0]);
+        return (Some(row_matches[0]), PointMatch::Found(row_matches[0].rect));
     }
-    // Finally, allow a unique word-bounded match for labels >= 3 chars
-    // (covers both prefixes like "Facebook Marketplace" and unread rows like
-    // "3 unread messages Facebook Thursday" without letting a prefix beat ambiguity).
+    if row_matches.len() > 1 {
+        return (None, PointMatch::Ambiguous(row_matches.len()));
+    }
     if needle.len() >= 3 {
+        let is_eligible =
+            |t: &&Target| t.is_button_or_link() || matches!(t.role.as_str(), "row" | "item" | "tab");
+        // Tier 3: word-bounded title-start match (after optional unread-count prefix).
+        let start_matches: Vec<&Target> = f
+            .targets
+            .iter()
+            .filter(|t| {
+                if !is_eligible(t) {
+                    return false;
+                }
+                let lbl = t.label.trim().to_ascii_lowercase();
+                starts_with_word_bounded(strip_unread_prefix(&lbl), &needle)
+            })
+            .collect();
+        if start_matches.len() == 1 {
+            return (
+                Some(start_matches[0]),
+                PointMatch::Found(start_matches[0].rect),
+            );
+        }
+        if start_matches.len() > 1 {
+            return (None, PointMatch::Ambiguous(start_matches.len()));
+        }
+        // Tier 4: word-bounded match anywhere (only when Tier 3 had 0 matches).
         let word_matches: Vec<&Target> = f
             .targets
             .iter()
             .filter(|t| {
-                if !(t.is_button_or_link() || matches!(t.role.as_str(), "row" | "item")) {
+                if !is_eligible(t) {
                     return false;
                 }
                 let lbl = t.label.trim().to_ascii_lowercase();
-                let mut start = 0;
-                while let Some(rel) = lbl[start..].find(&needle) {
-                    let pos = start + rel;
-                    let end = pos + needle.len();
-                    let left_ok = lbl[..pos]
-                        .chars()
-                        .next_back()
-                        .is_none_or(|ch| !ch.is_alphanumeric());
-                    let right_ok = lbl[end..]
-                        .chars()
-                        .next()
-                        .is_none_or(|ch| !ch.is_alphanumeric());
-                    if left_ok && right_ok {
-                        return true;
-                    }
-                    start = pos + 1;
-                    if start >= lbl.len() {
-                        break;
-                    }
-                }
-                false
+                contains_word_bounded(&lbl, &needle)
             })
             .collect();
         if word_matches.len() == 1 {
-            return Some(word_matches[0]);
+            return (
+                Some(word_matches[0]),
+                PointMatch::Found(word_matches[0].rect),
+            );
+        }
+        if word_matches.len() > 1 {
+            return (None, PointMatch::Ambiguous(word_matches.len()));
         }
     }
-    None
+    (None, PointMatch::NotFound)
+}
+
+#[cfg(test)]
+pub(super) fn match_point_target<'a>(
+    f: &'a Frame,
+    name: &str,
+    button: bool,
+    link: bool,
+) -> Option<&'a Target> {
+    match_point_targets(f, name, button, link).0
+}
+
+pub(super) fn match_point_span(f: &Frame, name: &str) -> PointMatch {
+    let needle = name.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return PointMatch::NotFound;
+    }
+    let exact: Vec<&Span> = f
+        .spans
+        .iter()
+        .filter(|s| s.rect.valid() && s.text.trim().to_ascii_lowercase() == needle)
+        .collect();
+    if exact.len() == 1 {
+        return PointMatch::Found(exact[0].rect);
+    }
+    if exact.len() > 1 {
+        return PointMatch::Ambiguous(exact.len());
+    }
+    if needle.len() >= 3 {
+        let start: Vec<&Span> = f
+            .spans
+            .iter()
+            .filter(|s| {
+                if !s.rect.valid() {
+                    return false;
+                }
+                let lbl = s.text.trim().to_ascii_lowercase();
+                starts_with_word_bounded(strip_unread_prefix(&lbl), &needle)
+            })
+            .collect();
+        if start.len() == 1 {
+            return PointMatch::Found(start[0].rect);
+        }
+        if start.len() > 1 {
+            return PointMatch::Ambiguous(start.len());
+        }
+    }
+    PointMatch::NotFound
 }
 
 pub(super) fn position(window: Rect, target: Rect) -> &'static str {
@@ -251,50 +385,82 @@ impl Run<'_> {
         ensure!(!f.browser_alert, "{}", READ_BROWSER_BLOCK);
         ensure!(guard::injection_region(&f).is_none(), "{}", READ_BLOCK);
         let incomplete = f.source.contains("(partial)") && !f.controls_capped;
-        let mut found: Option<(Frame, Rect)> = if !incomplete {
-            match_point_target(&f, name, button, link).map(|t| {
-                let r = t.rect;
-                (f.clone(), r)
-            })
-        } else {
-            None
-        };
-        if found.is_none() {
-            let fg_id = (f.window.pid, f.window.id);
-            let dev = self.engine.device.clone();
-            if let Ok(screens) = tokio::task::spawn_blocking(move || dev.displays(true)).await.unwrap_or(Err(anyhow::anyhow!("no displays"))) {
-                for screen in screens {
-                    let observed_other = self.engine.observe_on(false, Some(screen.id)).await;
-                    self.engine.device.release_capture();
-                    let Ok(other) = observed_other else {
-                        continue;
-                    };
-                    if (other.window.pid, other.window.id) == fg_id
-                        || other.restricted
-                        || guard::private_frame(&other)
-                        || other.browser_alert
-                        || guard::injection_region(&other).is_some()
-                        || (other.source.contains("(partial)") && !other.controls_capped)
-                    {
-                        continue;
-                    }
-                    if let Some(t) = match_point_target(&other, name, button, link) {
-                        let r = t.rect;
-                        found = Some((other, r));
+        let excluded_list = guard::parse_excluded_apps(&c.p.excluded_apps);
+        let fg_id = (f.window.pid, f.window.id);
+        let mut frames: Vec<Frame> = Vec::new();
+        if !incomplete && !guard::window_matches_exclusions(&f.window, &excluded_list) {
+            frames.push(f);
+        }
+        let dev = self.engine.device.clone();
+        if let Ok(screens) = tokio::task::spawn_blocking(move || dev.displays(true))
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("no displays")))
+        {
+            for screen in screens {
+                let observed_other = self.engine.observe_on(false, Some(screen.id)).await;
+                self.engine.device.release_capture();
+                let Ok(other) = observed_other else {
+                    continue;
+                };
+                if (other.window.pid, other.window.id) == fg_id
+                    || other.restricted
+                    || guard::private_frame(&other)
+                    || guard::window_matches_exclusions(&other.window, &excluded_list)
+                    || other.browser_alert
+                    || guard::injection_region(&other).is_some()
+                    || (other.source.contains("(partial)") && !other.controls_capped)
+                {
+                    continue;
+                }
+                frames.push(other);
+            }
+        }
+        let mut found: Option<(&Frame, Rect)> = None;
+        let mut ambiguous_count = 0usize;
+        // Pass 1: interactive targets across all eligible windows.
+        for frame in &frames {
+            match match_point_targets(frame, name, button, link).1 {
+                PointMatch::Found(rect) => {
+                    found = Some((frame, rect));
+                    break;
+                }
+                PointMatch::Ambiguous(n) => ambiguous_count += n,
+                PointMatch::NotFound => {}
+            }
+        }
+        // Pass 2: read-only static text Span fallback when no target matched.
+        if found.is_none() && !button && !link {
+            for frame in &frames {
+                match match_point_span(frame, name) {
+                    PointMatch::Found(rect) => {
+                        found = Some((frame, rect));
                         break;
                     }
+                    PointMatch::Ambiguous(n) => ambiguous_count += n,
+                    PointMatch::NotFound => {}
                 }
             }
         }
         let Some((target_frame, target_rect)) = found else {
+            let reason = if ambiguous_count > 0 {
+                format!(
+                    "Ambiguous ({ambiguous_count} matches) across {} window(s)",
+                    frames.len()
+                )
+            } else {
+                format!("0 matches across {} window(s)", frames.len())
+            };
             let _ = self.log(
                 "stopped",
                 &format!("Could not locate {label}"),
-                "Guide pointer",
+                &reason,
                 None,
                 None,
                 None,
             );
+            if ambiguous_count > 1 {
+                bail!("Multiple visible controls matched that label. Be slightly more specific or name the app/display. No input sent.");
+            }
             bail!("I couldn’t find one visible button or link with that exact label. No input sent.");
         };
         ensure!(self.engine.lock.live(self.ticket), "Stopped");
@@ -374,6 +540,98 @@ mod point_tests {
             ..Default::default()
         });
         assert!(match_point_target(&frame, "Facebook", false, false).is_none());
+
+        // Kind Patches uniquely matches its title-start row even when a message
+        // preview target also contains "Kind Patches".
+        let mut wa_frame = Frame::default();
+        let title_rect = Rect {
+            x: -1754.,
+            y: 1050.,
+            w: 443.,
+            h: 28.,
+        };
+        wa_frame.targets.push(Target {
+            role: "row".into(),
+            label: "Kind Patches Wednesday".into(),
+            rect: title_rect,
+            ..Default::default()
+        });
+        wa_frame.targets.push(Target {
+            role: "item".into(),
+            label: "Get the most out of your Kind Patches. Consistency is key.".into(),
+            rect: Rect {
+                x: -1754.,
+                y: 1080.,
+                w: 443.,
+                h: 22.,
+            },
+            ..Default::default()
+        });
+        assert_eq!(
+            match_point_targets(&wa_frame, "Kind Patches", false, false).1,
+            PointMatch::Found(title_rect)
+        );
+
+        // Facebook uniquely matches its chat row even when the chat header
+        // button "Contact info Facebook" is also visible in the same window.
+        let mut fb_frame = Frame::default();
+        let fb_rect = Rect {
+            x: -2773.,
+            y: 1446.,
+            w: 848.,
+            h: 120.,
+        };
+        fb_frame.targets.push(Target {
+            role: "row".into(),
+            label: "Facebook Thursday".into(),
+            rect: fb_rect,
+            ..Default::default()
+        });
+        fb_frame.targets.push(Target {
+            role: "button".into(),
+            label: "Contact info Facebook".into(),
+            rect: Rect {
+                x: -1911.,
+                y: 1025.,
+                w: 1716.,
+                h: 107.,
+            },
+            ..Default::default()
+        });
+        assert_eq!(
+            match_point_targets(&fb_frame, "Facebook", false, false).1,
+            PointMatch::Found(fb_rect)
+        );
+
+        // Static text Span fallback finds a unique exact span and rejects duplicates.
+        let mut span_frame = Frame::default();
+        let span_rect = Rect {
+            x: 100.,
+            y: 200.,
+            w: 140.,
+            h: 24.,
+        };
+        span_frame.spans.push(Span {
+            text: "Kind Patches".into(),
+            rect: span_rect,
+        });
+        assert_eq!(
+            match_point_span(&span_frame, "Kind Patches"),
+            PointMatch::Found(span_rect)
+        );
+        span_frame.spans.push(Span {
+            text: "kind patches".into(),
+            rect: Rect {
+                x: 100.,
+                y: 300.,
+                w: 140.,
+                h: 24.,
+            },
+        });
+        assert_eq!(
+            match_point_span(&span_frame, "Kind Patches"),
+            PointMatch::Ambiguous(2)
+        );
     }
 }
 

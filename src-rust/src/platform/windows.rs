@@ -1221,6 +1221,7 @@ pub(crate) fn start_menu_app_name(raw: &str) -> Option<String> {
     lookup_cached_start_menu_shortcut(raw).map(|(name, _)| name)
 }
 fn observe_window(win: &WindowInfo, pixels: bool, require_foreground: bool) -> Result<Frame> {
+    let _dpi = tiling::Dpi::physical();
     ensure!(
         !private_window(win),
         "Incognito or private window excluded"
@@ -1353,10 +1354,12 @@ impl DesktopDriver for Native {
         bail!("Keyboard and mouse hooks unavailable")
     }
     fn observe(&self, pixels: bool) -> Result<Frame> {
+        let _dpi = tiling::Dpi::physical();
         let win = unsafe { foreground()? };
         observe_window(&win, pixels, true)
     }
     fn observe_display(&self, display: u32, pixels: bool) -> Result<Frame> {
+        let _dpi = tiling::Dpi::physical();
         let screens = self.displays(true)?;
         let screen = screens
             .into_iter()
@@ -2105,6 +2108,7 @@ impl DesktopDriver for Native {
         }
     }
     fn dispatch(&self, w: &WindowInfo, a: &Action, l: &Interlock, t: u64) -> Result<()> {
+        let _dpi = tiling::Dpi::physical();
         match &a.gesture {
             Gesture::OpenUrl { url } => {
                 ensure!(l.live(t), "Input stopped");

@@ -2622,16 +2622,12 @@ impl Runtime {
         ensure!(!f.browser_alert, "{}", READ_BROWSER_BLOCK);
         ensure!(guard::injection_region(&f).is_none(), "{}", READ_BLOCK);
         let incomplete = f.source.contains("(partial)") && !f.controls_capped;
-        let mut found: Option<(Frame, Rect)> = if !incomplete {
-            explicit::match_point_target(&f, name, button, link).map(|t| {
-                let r = t.rect;
-                (f.clone(), r)
-            })
-        } else {
-            None
-        };
-        if found.is_none() && display_id.is_none() {
-            let fg_id = (f.window.pid, f.window.id);
+        let fg_id = (f.window.pid, f.window.id);
+        let mut frames: Vec<Frame> = Vec::new();
+        if !incomplete {
+            frames.push(f);
+        }
+        if display_id.is_none() {
             let dev = self.device.clone();
             if let Ok(screens) = tokio::task::spawn_blocking(move || dev.displays(true))
                 .await
@@ -2653,15 +2649,38 @@ impl Runtime {
                     {
                         continue;
                     }
-                    if let Some(t) = explicit::match_point_target(&other, name, button, link) {
-                        let r = t.rect;
-                        found = Some((other, r));
+                    frames.push(other);
+                }
+            }
+        }
+        let mut found: Option<(&Frame, Rect)> = None;
+        let mut ambiguous_count = 0usize;
+        for frame in &frames {
+            match explicit::match_point_targets(frame, name, button, link).1 {
+                explicit::PointMatch::Found(rect) => {
+                    found = Some((frame, rect));
+                    break;
+                }
+                explicit::PointMatch::Ambiguous(n) => ambiguous_count += n,
+                explicit::PointMatch::NotFound => {}
+            }
+        }
+        if found.is_none() && !button && !link {
+            for frame in &frames {
+                match explicit::match_point_span(frame, name) {
+                    explicit::PointMatch::Found(rect) => {
+                        found = Some((frame, rect));
                         break;
                     }
+                    explicit::PointMatch::Ambiguous(n) => ambiguous_count += n,
+                    explicit::PointMatch::NotFound => {}
                 }
             }
         }
         let Some((target_frame, target_rect)) = found else {
+            if ambiguous_count > 1 {
+                bail!("Multiple visible controls matched that label. Be slightly more specific or name the display. No input sent.");
+            }
             bail!("Could not locate one visible control with that label. No input sent.");
         };
         let area = explicit::position(target_frame.window.bounds, target_rect);
