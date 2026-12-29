@@ -93,6 +93,16 @@ pub(super) enum PointMatch {
 }
 
 fn strip_unread_prefix(lower: &str) -> &str {
+    if let Some(tail) = lower.strip_prefix('(') {
+        let digits = tail.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if (1..=6).contains(&digits) {
+            let rest = &tail[digits..];
+            let rest = rest.strip_prefix('+').unwrap_or(rest);
+            if let Some(after_paren) = rest.strip_prefix(") ") {
+                return after_paren.trim();
+            }
+        }
+    }
     let digits_end = lower
         .bytes()
         .take_while(|b| b.is_ascii_digit())
@@ -364,6 +374,7 @@ impl Run<'_> {
         } else {
             label
         };
+        self.engine.lock.hands_off(self.ticket);
         self.engine
             .event("desktop", json!({"req_id":self.id,"mode":self.mode}));
         self.log(
@@ -670,6 +681,25 @@ mod point_tests {
         assert_eq!(
             match_point_span(&span_frame, "Kind Patches"),
             PointMatch::Ambiguous(2)
+        );
+
+        // Browser tab with unread count "(1) WhatsApp" matches "WhatsApp".
+        let mut tab_frame = Frame::default();
+        let tab_rect = Rect {
+            x: -1800.,
+            y: 550.,
+            w: 180.,
+            h: 34.,
+        };
+        tab_frame.targets.push(Target {
+            role: "tab".into(),
+            label: "(1) WhatsApp".into(),
+            rect: tab_rect,
+            ..Default::default()
+        });
+        assert_eq!(
+            match_point_targets(&tab_frame, "WhatsApp", false, false).1,
+            PointMatch::Found(tab_rect)
         );
     }
 }

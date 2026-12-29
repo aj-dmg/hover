@@ -177,7 +177,8 @@ impl Frame {
         });
         if self.targets.len() > MAX_TARGETS {
             if !self.source.contains("(partial)") {
-                self.source.push_str(" (partial)");
+                self.controls_capped = true;
+                self.source.push_str(" (partial) (many controls)");
             }
             for item in self.targets.drain(MAX_TARGETS..) {
                 self.restricted |= item.protected;
