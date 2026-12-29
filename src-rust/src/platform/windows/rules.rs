@@ -677,6 +677,21 @@ pub fn scale_pointer_delta(dx: i32, dy: i32, dpi: u32) -> (f64, f64) {
     (dx as f64 / scale, dy as f64 / scale)
 }
 
+/// Ignore low-level mouse activity inside Hover's own windows (such as clicking
+/// Send, Resume, Approve, or moving over the floating bar or Console), plus
+/// brief pointer slide-off movement immediately after clicking a Hover UI
+/// control. Clicks or scrolls outside Hover's windows always trigger takeover.
+pub fn ignore_own_ui_pointer(
+    over_own_window: bool,
+    action: PointerHookAction,
+    since_own_click_ms: Option<u64>,
+) -> bool {
+    if action == PointerHookAction::Ignore || over_own_window {
+        return true;
+    }
+    action == PointerHookAction::Move && since_own_click_ms.is_some_and(|ms| ms <= 600)
+}
+
 fn alnum_count(s: &str) -> usize {
     s.chars().filter(|c| c.is_alphanumeric()).count()
 }

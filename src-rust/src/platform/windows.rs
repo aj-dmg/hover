@@ -16,7 +16,8 @@ use ::windows::{
             Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
             Dxgi::*,
             Gdi::{
-                EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+                EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO,
+                MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
             },
         },
         Media::Audio::{
@@ -37,7 +38,12 @@ use ::windows::{
             },
             Threading::*,
         },
-        UI::{Accessibility::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{
+            Accessibility::*,
+            HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI},
+            Input::KeyboardAndMouse::*,
+            WindowsAndMessaging::*,
+        },
     },
 };
 use anyhow::{bail, Context};
@@ -46,7 +52,7 @@ use image::{codecs::jpeg::JpegEncoder, RgbImage};
 use std::{
     mem::size_of,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         OnceLock,
     },
     thread,
@@ -61,7 +67,48 @@ const MAX_ELEMENTS: usize = 2000;
 static LOCK: OnceLock<Arc<Interlock>> = OnceLock::new();
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static ESC_HELD: AtomicBool = AtomicBool::new(false);
+static HOOK_CLOCK: OnceLock<Instant> = OnceLock::new();
+static OWN_PID: AtomicU32 = AtomicU32::new(0);
+static LAST_OWN_CLICK_MS: AtomicU64 = AtomicU64::new(0);
 const TAG: usize = 0x52444658;
+
+fn hook_clock_ms() -> u64 {
+    (HOOK_CLOCK.get_or_init(Instant::now).elapsed().as_millis() as u64).saturating_add(1)
+}
+unsafe fn own_pid() -> u32 {
+    let cached = OWN_PID.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
+    let current = GetCurrentProcessId();
+    OWN_PID.store(current, Ordering::Relaxed);
+    current
+}
+unsafe fn is_own_window(w: HWND) -> bool {
+    if w.is_invalid() {
+        return false;
+    }
+    let own = own_pid();
+    if own == 0 {
+        return false;
+    }
+    if pid(w) == own {
+        return true;
+    }
+    let root = GetAncestor(w, GA_ROOT);
+    !root.is_invalid() && pid(root) == own
+}
+unsafe fn dpi_at_point(pt: POINT) -> u32 {
+    let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    if !mon.is_invalid() {
+        let mut dx = 0u32;
+        let mut dy = 0u32;
+        if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_ok() && dx > 0 {
+            return dx;
+        }
+    }
+    GetDpiForSystem()
+}
 pub(crate) fn region() -> String {
     ::windows::Globalization::GeographicRegion::new()
         .and_then(|r| r.CodeTwoLetter())
@@ -880,8 +927,11 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let esc = e.vkCode == VK_ESCAPE.0 as u32;
             if matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
                 if !esc || !ESC_HELD.swap(true, Ordering::SeqCst) {
-                    if let Some(k) = LOCK.get() {
-                        k.event(esc);
+                    let over_own = !esc && is_own_window(GetForegroundWindow());
+                    if !over_own {
+                        if let Some(k) = LOCK.get() {
+                            k.event(esc);
+                        }
                     }
                 }
             } else if esc {
@@ -893,26 +943,43 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 }
 unsafe extern "system" fn pointer(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code >= 0 && (*(l.0 as *const MSLLHOOKSTRUCT)).dwExtraInfo != TAG {
-        if let Some(k) = LOCK.get() {
-            match rules::pointer_hook_action(w.0 as u32) {
-                rules::PointerHookAction::Move => {
-                    // The cursor has not moved yet when the hook runs.
-                    let at = (*(l.0 as *const MSLLHOOKSTRUCT)).pt;
-                    let mut from = POINT::default();
-                    if GetCursorPos(&mut from).is_ok() {
-                        let dpi = ::windows::Win32::UI::HiDpi::GetDpiForSystem();
-                        let (dx, dy) = rules::scale_pointer_delta(at.x - from.x, at.y - from.y, dpi);
-                        k.pointer(dx, dy);
+        let _dpi = tiling::Dpi::physical();
+        let action = rules::pointer_hook_action(w.0 as u32);
+        if action != rules::PointerHookAction::Ignore {
+            let at = (*(l.0 as *const MSLLHOOKSTRUCT)).pt;
+            let over_own = is_own_window(WindowFromPoint(at));
+            let now_ms = hook_clock_ms();
+            if over_own && action == rules::PointerHookAction::Takeover {
+                LAST_OWN_CLICK_MS.store(now_ms, Ordering::Relaxed);
+            }
+            let last_click = LAST_OWN_CLICK_MS.load(Ordering::Relaxed);
+            let since_own = (last_click != 0).then(|| now_ms.saturating_sub(last_click));
+            if !rules::ignore_own_ui_pointer(over_own, action, since_own) {
+                if let Some(k) = LOCK.get() {
+                    match action {
+                        rules::PointerHookAction::Move => {
+                            // The cursor has not moved yet when the hook runs.
+                            let mut from = POINT::default();
+                            if GetCursorPos(&mut from).is_ok() {
+                                let dpi = dpi_at_point(at);
+                                let (dx, dy) =
+                                    rules::scale_pointer_delta(at.x - from.x, at.y - from.y, dpi);
+                                k.pointer(dx, dy);
+                            }
+                        }
+                        rules::PointerHookAction::Takeover => k.event(false),
+                        rules::PointerHookAction::Ignore => {}
                     }
                 }
-                rules::PointerHookAction::Takeover => k.event(false),
-                rules::PointerHookAction::Ignore => {}
             }
         }
     }
     CallNextHookEx(None, code, w, l)
 }
 unsafe fn listen() -> Result<()> {
+    let _dpi = tiling::Dpi::physical();
+    let _ = own_pid();
+    let _ = hook_clock_ms();
     let module = HINSTANCE(GetModuleHandleW(None)?.0);
     let keys = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), Some(module), 0)?;
     let pointer = match SetWindowsHookExW(WH_MOUSE_LL, Some(pointer), Some(module), 0) {

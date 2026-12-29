@@ -1153,3 +1153,43 @@ fn whatsapp_emoji_image_span_never_eats_row_title() {
     assert_eq!(targets[0].label, "Kind Patches Wednesday");
     assert_eq!(targets[0].rect, title_rect);
 }
+
+#[test]
+fn own_ui_clicks_and_slide_off_do_not_trigger_resume_loop_while_external_input_takes_over() {
+    // Clicking or moving over Hover's own floating widget/Console never pauses Hover.
+    assert!(ignore_own_ui_pointer(
+        true,
+        PointerHookAction::Takeover,
+        None
+    ));
+    assert!(ignore_own_ui_pointer(true, PointerHookAction::Move, None));
+
+    // Sliding the hand off Hover's Send/Resume button onto the desktop within 600ms
+    // does not immediately re-pause Hover.
+    assert!(ignore_own_ui_pointer(
+        false,
+        PointerHookAction::Move,
+        Some(180)
+    ));
+    assert!(ignore_own_ui_pointer(
+        false,
+        PointerHookAction::Move,
+        Some(600)
+    ));
+
+    // Clicking or scrolling anywhere outside Hover's window ALWAYS takes over immediately,
+    // even 10ms after clicking Resume.
+    assert!(!ignore_own_ui_pointer(
+        false,
+        PointerHookAction::Takeover,
+        Some(10)
+    ));
+
+    // Moving the mouse on the desktop after the 600ms slide-off window triggers normal takeover.
+    assert!(!ignore_own_ui_pointer(
+        false,
+        PointerHookAction::Move,
+        Some(601)
+    ));
+    assert!(!ignore_own_ui_pointer(false, PointerHookAction::Move, None));
+}

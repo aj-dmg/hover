@@ -182,9 +182,19 @@ pub(super) fn match_point_targets<'a>(
     button: bool,
     link: bool,
 ) -> (Option<&'a Target>, PointMatch) {
+    let (target, m, _) = match_point_targets_tiered(f, name, button, link);
+    (target, m)
+}
+
+pub(super) fn match_point_targets_tiered<'a>(
+    f: &'a Frame,
+    name: &str,
+    button: bool,
+    link: bool,
+) -> (Option<&'a Target>, PointMatch, Option<u8>) {
     let needle = name.trim().to_ascii_lowercase();
     if needle.is_empty() {
-        return (None, PointMatch::NotFound);
+        return (None, PointMatch::NotFound, None);
     }
     // Tier 1: buttons/links.
     if f.controls_capped {
@@ -203,13 +213,17 @@ pub(super) fn match_point_targets<'a>(
             })
             .collect();
         if matches.len() == 1 {
-            return (Some(matches[0]), PointMatch::Found(matches[0].rect));
+            return (
+                Some(matches[0]),
+                PointMatch::Found(matches[0].rect),
+                Some(1),
+            );
         }
         if matches.len() > 1 {
-            return (None, PointMatch::Ambiguous(matches.len()));
+            return (None, PointMatch::Ambiguous(matches.len()), Some(1));
         }
         if button || link {
-            return (None, PointMatch::NotFound);
+            return (None, PointMatch::NotFound, None);
         }
     } else {
         let step = Step {
@@ -231,13 +245,17 @@ pub(super) fn match_point_targets<'a>(
             })
             .collect();
         if matched.len() == 1 {
-            return (Some(matched[0]), PointMatch::Found(matched[0].rect));
+            return (
+                Some(matched[0]),
+                PointMatch::Found(matched[0].rect),
+                Some(1),
+            );
         }
         if matched.len() > 1 {
-            return (None, PointMatch::Ambiguous(matched.len()));
+            return (None, PointMatch::Ambiguous(matched.len()), Some(1));
         }
         if button || link {
-            return (None, PointMatch::NotFound);
+            return (None, PointMatch::NotFound, None);
         }
     }
     // Tier 2: exact single match on clickable ARIA row/item or browser tab targets.
@@ -250,10 +268,14 @@ pub(super) fn match_point_targets<'a>(
         })
         .collect();
     if row_matches.len() == 1 {
-        return (Some(row_matches[0]), PointMatch::Found(row_matches[0].rect));
+        return (
+            Some(row_matches[0]),
+            PointMatch::Found(row_matches[0].rect),
+            Some(2),
+        );
     }
     if row_matches.len() > 1 {
-        return (None, PointMatch::Ambiguous(row_matches.len()));
+        return (None, PointMatch::Ambiguous(row_matches.len()), Some(2));
     }
     if needle.len() >= 3 {
         let is_eligible =
@@ -274,10 +296,11 @@ pub(super) fn match_point_targets<'a>(
             return (
                 Some(start_matches[0]),
                 PointMatch::Found(start_matches[0].rect),
+                Some(3),
             );
         }
         if start_matches.len() > 1 {
-            return (None, PointMatch::Ambiguous(start_matches.len()));
+            return (None, PointMatch::Ambiguous(start_matches.len()), Some(3));
         }
         // Tier 4: word-bounded match anywhere (only when Tier 3 had 0 matches).
         let word_matches: Vec<&Target> = f
@@ -295,13 +318,14 @@ pub(super) fn match_point_targets<'a>(
             return (
                 Some(word_matches[0]),
                 PointMatch::Found(word_matches[0].rect),
+                Some(4),
             );
         }
         if word_matches.len() > 1 {
-            return (None, PointMatch::Ambiguous(word_matches.len()));
+            return (None, PointMatch::Ambiguous(word_matches.len()), Some(4));
         }
     }
-    (None, PointMatch::NotFound)
+    (None, PointMatch::NotFound, None)
 }
 
 #[cfg(test)]
@@ -483,15 +507,41 @@ impl Run<'_> {
         }
         let mut found: Option<(&Frame, Rect)> = None;
         let mut ambiguous_count = 0usize;
-        // Pass 1: interactive targets across all eligible windows.
-        for frame in &frames {
-            match match_point_targets(frame, name, button, link).1 {
-                PointMatch::Found(rect) => {
-                    found = Some((frame, rect));
-                    break;
+        // Pass 1: interactive targets across all eligible windows, preferring
+        // real buttons/tabs/row-titles (Tiers 1-3) on any monitor over weak
+        // Tier 4 prose mentions inside a chat/editor window.
+        let evaluated: Vec<(&Frame, PointMatch, Option<u8>)> = frames
+            .iter()
+            .map(|frame| {
+                let (_, m, tier) = match_point_targets_tiered(frame, name, button, link);
+                (frame, m, tier)
+            })
+            .collect();
+        for tier in 1u8..=4u8 {
+            let mut tier_found: Vec<(&Frame, Rect)> = Vec::new();
+            let mut tier_ambig = 0usize;
+            for &(frame, m, t) in &evaluated {
+                if t == Some(tier) {
+                    match m {
+                        PointMatch::Found(rect) => tier_found.push((frame, rect)),
+                        PointMatch::Ambiguous(n) => tier_ambig += n,
+                        PointMatch::NotFound => {}
+                    }
                 }
-                PointMatch::Ambiguous(n) => ambiguous_count += n,
-                PointMatch::NotFound => {}
+            }
+            if !tier_found.is_empty() || tier_ambig > 0 {
+                if tier_ambig == 0
+                    && (tier_found.len() == 1
+                        || (tier <= 3
+                            && frames
+                                .first()
+                                .is_some_and(|fg| std::ptr::eq(fg, tier_found[0].0))))
+                {
+                    found = Some(tier_found[0]);
+                } else {
+                    ambiguous_count += tier_ambig + tier_found.len();
+                }
+                break;
             }
         }
         // Pass 2: read-only static text Span fallback when no target matched.
@@ -729,6 +779,29 @@ mod point_tests {
         assert_eq!(
             match_point_targets(&tab_frame, "WhatsApp", false, false).1,
             PointMatch::Found(tab_rect)
+        );
+        assert_eq!(
+            match_point_targets_tiered(&tab_frame, "WhatsApp", false, false).2,
+            Some(3)
+        );
+
+        // Chat/prose substring mention classifies as Tier 4 so a Tier 1-3 control
+        // on another monitor takes precedence over the chat window.
+        let mut chat_frame = Frame::default();
+        chat_frame.targets.push(Target {
+            role: "item".into(),
+            label: "Try 2.3: Click Kind Patches in WhatsApp Web".into(),
+            rect: Rect {
+                x: 200.,
+                y: 400.,
+                w: 600.,
+                h: 32.,
+            },
+            ..Default::default()
+        });
+        assert_eq!(
+            match_point_targets_tiered(&chat_frame, "Kind Patches", false, false).2,
+            Some(4)
         );
     }
 }

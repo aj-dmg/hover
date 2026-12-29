@@ -4686,13 +4686,20 @@ impl Run<'_> {
                     }
                     let named_btn = matches!(s.click_binding(), Some(ClickBinding::NamedButton));
                     let fg_incomplete = f.source.contains("(partial)") && !f.controls_capped;
-                    let fg_miss = !raw_label.is_empty()
-                        && !fg_incomplete
-                        && matches!(
-                            explicit::match_point_targets(&f, raw_label, named_btn, false).1,
-                            explicit::PointMatch::NotFound
-                        );
+                    let (_, fg_match, fg_tier) =
+                        explicit::match_point_targets_tiered(&f, raw_label, named_btn, false);
+                    // Stay on the active window whenever it has an exact or title-start
+                    // match (Tiers 1-3) or exact-control ambiguity (Tiers 1-2). Only check
+                    // other monitors when the active window misses completely or only has
+                    // weak chat/prose mentions (Tier 4, or Tier 3+ ambiguity).
+                    let fg_strong = match (fg_match, fg_tier) {
+                        (explicit::PointMatch::Found(_), Some(t)) => t <= 3,
+                        (explicit::PointMatch::Ambiguous(_), Some(t)) => t <= 2,
+                        _ => false,
+                    };
+                    let fg_miss = !raw_label.is_empty() && !fg_incomplete && !fg_strong;
                     if fg_miss {
+                        let max_other_tier: u8 = if fg_tier.is_some() { 3 } else { 4 };
                         let excluded_list = guard::parse_excluded_apps(&c.p.excluded_apps);
                         let fg_id = (f.window.pid, f.window.id);
                         let dev = engine.device.clone();
@@ -4700,7 +4707,7 @@ impl Run<'_> {
                             .await
                             .unwrap_or_else(|_| Err(anyhow::anyhow!("no displays")))
                         {
-                            let mut matches_other: Vec<Frame> = Vec::new();
+                            let mut matches_other: Vec<(u32, Frame)> = Vec::new();
                             let mut any_ambiguous = false;
                             for screen in screens {
                                 if screen.windows.is_empty() {
@@ -4727,21 +4734,25 @@ impl Run<'_> {
                                 {
                                     continue;
                                 }
-                                match explicit::match_point_targets(
-                                    &other, raw_label, named_btn, false,
-                                )
-                                .1
-                                {
-                                    explicit::PointMatch::Found(_) => matches_other.push(other),
-                                    explicit::PointMatch::Ambiguous(_) => {
-                                        any_ambiguous = true;
-                                        break;
+                                let (_, other_match, other_tier) =
+                                    explicit::match_point_targets_tiered(
+                                        &other, raw_label, named_btn, false,
+                                    );
+                                if other_tier.is_some_and(|t| t <= max_other_tier) {
+                                    match other_match {
+                                        explicit::PointMatch::Found(_) => {
+                                            matches_other.push((screen.id, other))
+                                        }
+                                        explicit::PointMatch::Ambiguous(_) => {
+                                            any_ambiguous = true;
+                                            break;
+                                        }
+                                        explicit::PointMatch::NotFound => {}
                                     }
-                                    explicit::PointMatch::NotFound => {}
                                 }
                             }
                             if !any_ambiguous && matches_other.len() == 1 {
-                                let chosen = matches_other.remove(0);
+                                let (chosen_screen, chosen) = matches_other.remove(0);
                                 if self.mode.drives_desktop() {
                                     let dev = engine.device.clone();
                                     let win = chosen.window.clone();
@@ -4753,7 +4764,21 @@ impl Run<'_> {
                                     .and_then(|r| r.ok())
                                     .unwrap_or(false);
                                     if activated {
-                                        f = chosen;
+                                        let want_px = c.p.pixels || c.p.thumbnails;
+                                        let refreshed =
+                                            engine.observe_on(want_px, Some(chosen_screen)).await;
+                                        engine.device.release_capture();
+                                        if let Ok(fresh) = refreshed {
+                                            if (fresh.window.pid, fresh.window.id)
+                                                == (chosen.window.pid, chosen.window.id)
+                                            {
+                                                f = fresh;
+                                            } else {
+                                                f = chosen;
+                                            }
+                                        } else {
+                                            f = chosen;
+                                        }
                                     }
                                 } else {
                                     f = chosen;
