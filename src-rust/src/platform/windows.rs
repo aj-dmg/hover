@@ -2520,17 +2520,6 @@ unsafe fn try_cursor_free_uia_click(w: &WindowInfo, target: &Target) -> bool {
     {
         return pattern.Toggle().is_ok();
     }
-    if let Ok(pattern) = control.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
-        UIA_LegacyIAccessiblePatternId,
-    ) {
-        let has_action = pattern
-            .CurrentDefaultAction()
-            .map(|s| !s.to_string().trim().is_empty())
-            .unwrap_or(false);
-        if has_action {
-            return pattern.DoDefaultAction().is_ok();
-        }
-    }
     false
 }
 

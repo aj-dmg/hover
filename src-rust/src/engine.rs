@@ -4638,6 +4638,100 @@ impl Run<'_> {
                     Some(f) => f,
                     None => engine.observe(c.p.pixels || c.p.thumbnails).await?,
                 };
+                if steps.len() == 1
+                    && index == 0
+                    && tries == 1
+                    && owner.is_none()
+                    && self.origin != Origin::Mcp
+                    && !matches!(plan, DesktopPlan::PhoneButton(_))
+                    && s.click.is_some()
+                    && !f.restricted
+                    && !guard::private_window(&f.window)
+                {
+                    let raw_label = s
+                        .goal
+                        .strip_prefix("Click ")
+                        .or_else(|| s.goal.strip_prefix("click "))
+                        .unwrap_or(&s.goal)
+                        .trim();
+                    let named_btn = matches!(s.click, Some(ClickBinding::NamedButton));
+                    let fg_incomplete = f.source.contains("(partial)") && !f.controls_capped;
+                    let fg_miss = !raw_label.is_empty()
+                        && !fg_incomplete
+                        && matches!(
+                            explicit::match_point_targets(&f, raw_label, named_btn, false).1,
+                            explicit::PointMatch::NotFound
+                        );
+                    if fg_miss {
+                        let excluded_list = guard::parse_excluded_apps(&c.p.excluded_apps);
+                        let fg_id = (f.window.pid, f.window.id);
+                        let dev = engine.device.clone();
+                        if let Ok(screens) = tokio::task::spawn_blocking(move || dev.displays(true))
+                            .await
+                            .unwrap_or_else(|_| Err(anyhow::anyhow!("no displays")))
+                        {
+                            let mut matches_other: Vec<Frame> = Vec::new();
+                            let mut any_ambiguous = false;
+                            for screen in screens {
+                                if screen.windows.is_empty() {
+                                    continue;
+                                }
+                                let want_px = c.p.pixels || c.p.thumbnails;
+                                let observed_other =
+                                    engine.observe_on(want_px, Some(screen.id)).await;
+                                engine.device.release_capture();
+                                let Ok(other) = observed_other else {
+                                    continue;
+                                };
+                                if (other.window.pid, other.window.id) == fg_id
+                                    || other.restricted
+                                    || guard::private_frame(&other)
+                                    || guard::window_matches_exclusions(
+                                        &other.window,
+                                        &excluded_list,
+                                    )
+                                    || other.browser_alert
+                                    || guard::injection_region(&other).is_some()
+                                    || (other.source.contains("(partial)")
+                                        && !other.controls_capped)
+                                {
+                                    continue;
+                                }
+                                match explicit::match_point_targets(
+                                    &other, raw_label, named_btn, false,
+                                )
+                                .1
+                                {
+                                    explicit::PointMatch::Found(_) => matches_other.push(other),
+                                    explicit::PointMatch::Ambiguous(_) => {
+                                        any_ambiguous = true;
+                                        break;
+                                    }
+                                    explicit::PointMatch::NotFound => {}
+                                }
+                            }
+                            if !any_ambiguous && matches_other.len() == 1 {
+                                let chosen = matches_other.remove(0);
+                                if self.mode.drives_desktop() {
+                                    let dev = engine.device.clone();
+                                    let win = chosen.window.clone();
+                                    let activated = tokio::task::spawn_blocking(move || {
+                                        dev.activate_window(&win)
+                                    })
+                                    .await
+                                    .ok()
+                                    .and_then(|r| r.ok())
+                                    .unwrap_or(false);
+                                    if activated {
+                                        f = chosen;
+                                    }
+                                } else {
+                                    f = chosen;
+                                }
+                            }
+                        }
+                    }
+                }
                 self.tick = Some(Instant::now());
                 let original = f.identity();
                 let content = f.content_identity();
