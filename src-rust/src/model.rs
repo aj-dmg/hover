@@ -180,10 +180,17 @@ impl Frame {
                 self.controls_capped = true;
                 self.source.push_str(" (partial) (many controls)");
             }
+            // Keep page and toolbar controls ahead of excess background browser tabs.
+            self.targets.sort_by_key(|t| t.role == "tab");
             for item in self.targets.drain(MAX_TARGETS..) {
                 self.restricted |= item.protected;
+                let text = if item.role == "tab" {
+                    format!("[tab] {} {}", item.label, item.context)
+                } else {
+                    format!("{} {}", item.label, item.context)
+                };
                 self.spans.push(Span {
-                    text: format!("{} {}", item.label, item.context),
+                    text,
                     rect: item.rect,
                 });
             }
@@ -288,14 +295,18 @@ impl Frame {
         for t in &self.targets {
             feed_str(&mut h, &t.id);
             feed_str(&mut h, &t.role);
-            feed_str(&mut h, &t.label);
-            feed_str(&mut h, &t.context);
+            if !(elapsed && t.role == "tab") {
+                feed_str(&mut h, &t.label);
+                feed_str(&mut h, &t.context);
+            }
             feed_rect(&mut h, &t.rect);
             h.update([t.editable as u8, t.protected as u8]);
         }
         h.update((self.spans.len() as u64).to_le_bytes());
         for s in &self.spans {
-            if let Some(m) = elapsed.then(|| TIMER.captures(&s.text)).flatten() {
+            if elapsed && s.text.starts_with("[tab] ") {
+                h.update([2]);
+            } else if let Some(m) = elapsed.then(|| TIMER.captures(&s.text)).flatten() {
                 h.update([1]);
                 feed_str(&mut h, &m[1]);
                 feed_str(&mut h, &m[2]);
@@ -1034,4 +1045,76 @@ fn timer_fingerprint_preserves_row_identity_and_other_numbers() {
         after.spans[0].text = b.into();
         assert_ne!(f.content_identity(), after.content_identity());
     }
+}
+
+#[test]
+fn blinking_background_tabs_preserve_content_identity_and_buttons_beat_overflow_tabs() {
+    let win = WindowInfo {
+        id: 1,
+        pid: 42,
+        app: "chrome.exe".into(),
+        title: "(1) WhatsApp - Google Chrome".into(),
+        bounds: Rect {
+            x: 0.,
+            y: 0.,
+            w: 1920.,
+            h: 1080.,
+        },
+    };
+    let make = |tab_title: &str| {
+        let mut f = Frame {
+            window: win.clone(),
+            source: "UI Automation".into(),
+            ..Default::default()
+        };
+        for i in 0..30 {
+            f.targets.push(Target {
+                role: "tab".into(),
+                label: if i == 15 {
+                    tab_title.into()
+                } else {
+                    format!("Tab {i}")
+                },
+                rect: Rect {
+                    x: (i * 40) as f64,
+                    y: 10.,
+                    w: 38.,
+                    h: 32.,
+                },
+                ..Default::default()
+            });
+        }
+        for i in 0..225 {
+            f.targets.push(Target {
+                role: "row".into(),
+                label: format!("Chat {i}"),
+                rect: Rect {
+                    x: 20.,
+                    y: 100. + (i % 15) as f64 * 40.,
+                    w: 300.,
+                    h: 32.,
+                },
+                ..Default::default()
+            });
+        }
+        f.targets.push(Target {
+            role: "button".into(),
+            label: "New Tab".into(),
+            rect: Rect {
+                x: 1400.,
+                y: 10.,
+                w: 31.,
+                h: 32.,
+            },
+            ..Default::default()
+        });
+        f.index().unwrap();
+        f
+    };
+    let a = make("9 notifications");
+    let b = make("Telegram Web");
+    assert!(a.controls_capped && b.controls_capped);
+    assert!(a.targets.iter().any(|t| t.role == "button" && t.label == "New Tab"));
+    assert_ne!(a.identity(), b.identity());
+    assert_eq!(a.content_identity(), b.content_identity());
 }

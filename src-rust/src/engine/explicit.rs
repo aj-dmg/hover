@@ -319,10 +319,14 @@ pub(super) fn match_point_span(f: &Frame, name: &str) -> PointMatch {
     if needle.is_empty() {
         return PointMatch::NotFound;
     }
+    let clean_span = |raw: &str| -> String {
+        let t = raw.trim();
+        t.strip_prefix("[tab] ").unwrap_or(t).trim().to_ascii_lowercase()
+    };
     let exact: Vec<&Span> = f
         .spans
         .iter()
-        .filter(|s| s.rect.valid() && s.text.trim().to_ascii_lowercase() == needle)
+        .filter(|s| s.rect.valid() && clean_span(&s.text) == needle)
         .collect();
     if exact.len() == 1 {
         return PointMatch::Found(exact[0].rect);
@@ -338,7 +342,7 @@ pub(super) fn match_point_span(f: &Frame, name: &str) -> PointMatch {
                 if !s.rect.valid() {
                     return false;
                 }
-                let lbl = s.text.trim().to_ascii_lowercase();
+                let lbl = clean_span(&s.text);
                 starts_with_word_bounded(strip_unread_prefix(&lbl), &needle)
             })
             .collect();

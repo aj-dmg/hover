@@ -1581,8 +1581,8 @@ impl Run<'_> {
                 } else if verdict == Verdict::Allow
                     && matches!(action.gesture, Gesture::Click)
                     && action.target.is_button_or_link()
-                    && !f.source.contains("(partial)")
-                    && !latest.source.contains("(partial)")
+                    && (!f.source.contains("(partial)") || f.controls_capped)
+                    && (!latest.source.contains("(partial)") || latest.controls_capped)
                     && !guard::private_frame(f)
                     && !guard::private_frame(latest)
                 {
