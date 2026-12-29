@@ -35,8 +35,22 @@ pub(super) fn parse_point(goal: &str) -> Option<&str> {
     } else {
         label
     };
-    let lower_label = label.to_ascii_lowercase();
-    let mut trimmed = label;
+    fn strip_adverbs(mut s: &str) -> &str {
+        for adv in [" please", " right now", " for me", " first", " now"] {
+            if s.to_ascii_lowercase().ends_with(adv) {
+                if let Some(head) = s.get(..s.len() - adv.len()) {
+                    let head = head.trim();
+                    if !head.is_empty() {
+                        s = head;
+                        break;
+                    }
+                }
+            }
+        }
+        s
+    }
+    let mut trimmed = strip_adverbs(label);
+    let lower_label = trimmed.to_ascii_lowercase();
     for suffix in [
         " on whatsapp web",
         " in whatsapp web",
@@ -63,6 +77,7 @@ pub(super) fn parse_point(goal: &str) -> Option<&str> {
             break;
         }
     }
+    trimmed = strip_adverbs(trimmed);
     let lower_trimmed = trimmed.to_ascii_lowercase();
     for noun in [
         " conversation",
@@ -71,6 +86,7 @@ pub(super) fn parse_point(goal: &str) -> Option<&str> {
         " chat",
         " row",
         " item",
+        " tab",
     ] {
         if lower_trimmed.ends_with(noun) {
             if let Some(head) = trimmed.get(..trimmed.len() - noun.len()) {
@@ -82,6 +98,7 @@ pub(super) fn parse_point(goal: &str) -> Option<&str> {
             break;
         }
     }
+    trimmed = strip_adverbs(trimmed);
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
@@ -563,6 +580,14 @@ mod point_tests {
         assert_eq!(
             parse_point("Point to the Facebook chat in WhatsApp"),
             Some("Facebook")
+        );
+        assert_eq!(
+            parse_point("Point to WhatsApp first"),
+            Some("WhatsApp")
+        );
+        assert_eq!(
+            parse_point("Point to Kind Patches please"),
+            Some("Kind Patches")
         );
 
         let mut frame = Frame::default();

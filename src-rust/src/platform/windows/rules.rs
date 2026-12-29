@@ -677,6 +677,10 @@ pub fn scale_pointer_delta(dx: i32, dy: i32, dpi: u32) -> (f64, f64) {
     (dx as f64 / scale, dy as f64 / scale)
 }
 
+fn alnum_count(s: &str) -> usize {
+    s.chars().filter(|c| c.is_alphanumeric()).count()
+}
+
 /// Fill empty labels on non-editable targets (such as ARIA grid rows/items in
 /// WhatsApp Web or Slack) from child text spans inside the target rectangle,
 /// drop empty wrapper `"row"` / `"item"` targets, and collapse nested ARIA
@@ -689,11 +693,16 @@ pub fn label_unnamed_targets(
         if t.editable || !t.label.trim().is_empty() {
             continue;
         }
+        let is_wrap = matches!(t.role.as_str(), "row" | "item");
         let mut inside: Vec<(f64, f64, &str)> = spans
             .iter()
             .filter_map(|s| {
                 let text = s.text.trim();
-                if text.is_empty() || !s.rect.valid() || !t.rect.contains(s.rect.center()) {
+                if text.is_empty()
+                    || (is_wrap && alnum_count(text) < 2)
+                    || !s.rect.valid()
+                    || !t.rect.contains(s.rect.center())
+                {
                     return None;
                 }
                 let (cx, cy) = s.rect.center();
@@ -842,12 +851,14 @@ fn dedup_nested_targets(targets: &mut Vec<crate::model::Target>) {
             if !both_wrappers && !same_sized_pair {
                 continue;
             }
-            let title_match = (label_i.len() >= 3 && label_j.contains(&label_i))
-                || (label_j.len() >= 3 && label_i.contains(&label_j));
+            let alnum_i = alnum_count(&label_i);
+            let alnum_j = alnum_count(&label_j);
+            let title_match = (alnum_i >= 3 && label_j.contains(&label_i))
+                || (alnum_j >= 3 && label_i.contains(&label_j));
             let ctx_i = targets[i].context.trim().to_lowercase();
             let ctx_j = targets[j].context.trim().to_lowercase();
-            let preview_match_j_in_i = label_j.len() >= 3 && ctx_i.contains(&label_j);
-            let preview_match_i_in_j = label_i.len() >= 3 && ctx_j.contains(&label_i);
+            let preview_match_j_in_i = alnum_j >= 3 && ctx_i.contains(&label_j);
+            let preview_match_i_in_j = alnum_i >= 3 && ctx_j.contains(&label_i);
             if !title_match && !preview_match_j_in_i && !preview_match_i_in_j {
                 continue;
             }
@@ -863,12 +874,13 @@ fn dedup_nested_targets(targets: &mut Vec<crate::model::Target>) {
                 } else {
                     (j, i)
                 };
-                let (short_label, verbose_label) =
-                    if targets[i].label.trim().len() <= targets[j].label.trim().len() {
-                        (targets[i].label.clone(), targets[j].label.clone())
-                    } else {
-                        (targets[j].label.clone(), targets[i].label.clone())
-                    };
+                let (short_label, verbose_label) = if targets[i].label.trim().chars().count()
+                    <= targets[j].label.trim().chars().count()
+                {
+                    (targets[i].label.clone(), targets[j].label.clone())
+                } else {
+                    (targets[j].label.clone(), targets[i].label.clone())
+                };
                 let drop_ctx = targets[drop].context.clone();
                 targets[keep].label = short_label;
                 merge_context(&mut targets[keep].context, &drop_ctx);

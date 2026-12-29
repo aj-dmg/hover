@@ -1091,3 +1091,65 @@ fn electron_nested_list_and_button_wrappers_collapse_cleanly() {
     assert_eq!(unread_channel[0].label, "general");
     assert!(unread_channel[0].context.contains("2 unread messages"));
 }
+
+#[test]
+fn whatsapp_emoji_image_span_never_eats_row_title() {
+    let outer1 = Rect {
+        x: -1849.,
+        y: 1048.,
+        w: 565.,
+        h: 84.,
+    };
+    let outer2 = Rect {
+        x: -1849.,
+        y: 1048.,
+        w: 565.,
+        h: 80.,
+    };
+    let title_rect = Rect {
+        x: -1754.,
+        y: 1062.,
+        w: 443.,
+        h: 27.,
+    };
+    let verbose = "Kind Patches Wednesday Get the most out of your Kind Patches. Consistency is key. 💚 Wear your patches every day";
+    let mut targets = vec![
+        model::Target {
+            role: "row".into(),
+            label: verbose.into(),
+            rect: outer1,
+            ..Default::default()
+        },
+        model::Target {
+            role: "row".into(),
+            label: verbose.into(),
+            rect: outer2,
+            ..Default::default()
+        },
+        model::Target {
+            role: "item".into(),
+            label: String::new(),
+            rect: outer2,
+            ..Default::default()
+        },
+        model::Target {
+            role: "row".into(),
+            label: "Kind Patches Wednesday".into(),
+            rect: title_rect,
+            ..Default::default()
+        },
+    ];
+    let spans = vec![model::Span {
+        text: "💚".into(),
+        rect: Rect {
+            x: -1349.,
+            y: 1091.,
+            w: 23.,
+            h: 23.,
+        },
+    }];
+    label_unnamed_targets(&mut targets, &spans);
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].label, "Kind Patches Wednesday");
+    assert_eq!(targets[0].rect, title_rect);
+}
