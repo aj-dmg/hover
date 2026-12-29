@@ -388,32 +388,66 @@ impl Run<'_> {
         let excluded_list = guard::parse_excluded_apps(&c.p.excluded_apps);
         let fg_id = (f.window.pid, f.window.id);
         let mut frames: Vec<Frame> = Vec::new();
-        if !incomplete && !guard::window_matches_exclusions(&f.window, &excluded_list) {
+        let mut skips: Vec<String> = Vec::new();
+        if incomplete {
+            skips.push("fg:partial".into());
+        } else if guard::window_matches_exclusions(&f.window, &excluded_list) {
+            skips.push("fg:excluded".into());
+        } else {
             frames.push(f);
         }
         let dev = self.engine.device.clone();
-        if let Ok(screens) = tokio::task::spawn_blocking(move || dev.displays(true))
+        match tokio::task::spawn_blocking(move || dev.displays(true))
             .await
             .unwrap_or_else(|_| Err(anyhow::anyhow!("no displays")))
         {
-            for screen in screens {
-                let observed_other = self.engine.observe_on(false, Some(screen.id)).await;
-                self.engine.device.release_capture();
-                let Ok(other) = observed_other else {
-                    continue;
-                };
-                if (other.window.pid, other.window.id) == fg_id
-                    || other.restricted
-                    || guard::private_frame(&other)
-                    || guard::window_matches_exclusions(&other.window, &excluded_list)
-                    || other.browser_alert
-                    || guard::injection_region(&other).is_some()
-                    || (other.source.contains("(partial)") && !other.controls_capped)
-                {
-                    continue;
+            Ok(screens) => {
+                for screen in screens {
+                    if screen.windows.is_empty() {
+                        skips.push(format!("d{}:empty", screen.id));
+                        continue;
+                    }
+                    let observed_other = self.engine.observe_on(false, Some(screen.id)).await;
+                    self.engine.device.release_capture();
+                    let other = match observed_other {
+                        Ok(o) => o,
+                        Err(_) => {
+                            skips.push(format!("d{}:obs_err", screen.id));
+                            continue;
+                        }
+                    };
+                    if (other.window.pid, other.window.id) == fg_id {
+                        skips.push(format!("d{}:same_fg", screen.id));
+                        continue;
+                    }
+                    if other.restricted {
+                        skips.push(format!("d{}:restricted", screen.id));
+                        continue;
+                    }
+                    if guard::private_frame(&other) {
+                        skips.push(format!("d{}:private", screen.id));
+                        continue;
+                    }
+                    if guard::window_matches_exclusions(&other.window, &excluded_list) {
+                        skips.push(format!("d{}:excluded", screen.id));
+                        continue;
+                    }
+                    if other.browser_alert {
+                        skips.push(format!("d{}:browser_alert", screen.id));
+                        continue;
+                    }
+                    if guard::injection_region(&other).is_some() {
+                        skips.push(format!("d{}:injection", screen.id));
+                        continue;
+                    }
+                    if other.source.contains("(partial)") && !other.controls_capped {
+                        skips.push(format!("d{}:partial", screen.id));
+                        continue;
+                    }
+                    frames.push(other);
                 }
-                frames.push(other);
             }
+            Err(_) => skips.push("displays:err".into()),
         }
         let mut found: Option<(&Frame, Rect)> = None;
         let mut ambiguous_count = 0usize;
@@ -442,13 +476,18 @@ impl Run<'_> {
             }
         }
         let Some((target_frame, target_rect)) = found else {
+            let skip_note = if skips.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", skips.join(","))
+            };
             let reason = if ambiguous_count > 0 {
                 format!(
-                    "Ambiguous ({ambiguous_count} matches) across {} window(s)",
+                    "Ambiguous ({ambiguous_count} matches) across {} window(s){skip_note}",
                     frames.len()
                 )
             } else {
-                format!("0 matches across {} window(s)", frames.len())
+                format!("0 matches across {} window(s){skip_note}", frames.len())
             };
             let _ = self.log(
                 "stopped",
