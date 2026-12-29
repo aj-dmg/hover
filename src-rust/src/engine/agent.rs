@@ -1580,7 +1580,10 @@ impl Run<'_> {
                             })
                 } else if verdict == Verdict::Allow
                     && matches!(action.gesture, Gesture::Click)
-                    && action.target.is_button_or_link()
+                    && (action.target.is_button_or_link()
+                        || (!action.target.editable
+                            && !action.target.protected
+                            && matches!(action.target.role.as_str(), "row" | "item" | "tab")))
                     && (!f.source.contains("(partial)") || f.controls_capped)
                     && (!latest.source.contains("(partial)") || latest.controls_capped)
                     && !guard::private_frame(f)

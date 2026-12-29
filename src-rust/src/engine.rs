@@ -4644,17 +4644,47 @@ impl Run<'_> {
                     && owner.is_none()
                     && self.origin != Origin::Mcp
                     && !matches!(plan, DesktopPlan::PhoneButton(_))
-                    && s.click.is_some()
+                    && s.click_binding().is_some()
                     && !f.restricted
                     && !guard::private_window(&f.window)
                 {
-                    let raw_label = s
-                        .goal
-                        .strip_prefix("Click ")
-                        .or_else(|| s.goal.strip_prefix("click "))
-                        .unwrap_or(&s.goal)
+                    let trimmed_goal = s.goal.trim();
+                    let raw_label = trimmed_goal
+                        .split_once(char::is_whitespace)
+                        .map(|(_, rest)| rest.trim())
+                        .unwrap_or("");
+                    let raw_label = raw_label
+                        .strip_prefix("on ")
+                        .or_else(|| raw_label.strip_prefix("On "))
+                        .unwrap_or(raw_label)
                         .trim();
-                    let named_btn = matches!(s.click, Some(ClickBinding::NamedButton));
+                    let raw_label = raw_label
+                        .strip_prefix("the ")
+                        .or_else(|| raw_label.strip_prefix("The "))
+                        .unwrap_or(raw_label)
+                        .trim();
+                    let mut raw_label = raw_label;
+                    let lower_raw = raw_label.to_ascii_lowercase();
+                    for noun in [
+                        " conversation",
+                        " messages",
+                        " message",
+                        " thread",
+                        " chat",
+                        " row",
+                        " item",
+                    ] {
+                        if lower_raw.ends_with(noun) {
+                            if let Some(head) = raw_label.get(..raw_label.len() - noun.len()) {
+                                let head = head.trim();
+                                if !head.is_empty() {
+                                    raw_label = head;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    let named_btn = matches!(s.click_binding(), Some(ClickBinding::NamedButton));
                     let fg_incomplete = f.source.contains("(partial)") && !f.controls_capped;
                     let fg_miss = !raw_label.is_empty()
                         && !fg_incomplete
@@ -4938,7 +4968,13 @@ impl Run<'_> {
                             (original == latest.identity()
                                 || (verdict == Verdict::Allow
                                     && matches!(action.gesture, Gesture::Click)
-                                    && action.target.is_button_or_link()
+                                    && (action.target.is_button_or_link()
+                                        || (!action.target.editable
+                                            && !action.target.protected
+                                            && matches!(
+                                                action.target.role.as_str(),
+                                                "row" | "item" | "tab"
+                                            )))
                                     && (!f.source.contains("(partial)") || f.controls_capped)
                                     && (!latest.source.contains("(partial)")
                                         || latest.controls_capped)
